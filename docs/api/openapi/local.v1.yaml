@@ -1,0 +1,76 @@
+openapi: 3.1.0
+info:
+  title: API Assurance Local API
+  version: 0.1.0
+  description: Loopback-only Phase 1.2 runtime endpoints.
+  license: { name: Internal pre-release, identifier: LicenseRef-Internal-PreRelease }
+servers:
+  - url: http://127.0.0.1:{port}
+    variables:
+      port:
+        default: "0"
+security:
+  - LocalSession: []
+paths:
+  /api/v1/health:
+    get:
+      summary: Check local runtime health
+      operationId: getLocalHealth
+      responses:
+        '200': { $ref: '#/components/responses/HealthSuccess' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/v1/ready:
+    get:
+      summary: Check local runtime readiness
+      operationId: getLocalReadiness
+      responses:
+        '200': { $ref: '#/components/responses/ReadySuccess' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+components:
+  securitySchemes:
+    LocalSession:
+      type: http
+      scheme: bearer
+      bearerFormat: process-session-token
+  schemas:
+    Success:
+      type: object
+      required: [success, status_code, code, message, data, meta, request_id]
+      properties:
+        success: { const: true }
+        status_code: { type: integer }
+        code: { type: string }
+        message: { type: string }
+        data: { type: object }
+        meta: { type: object }
+        request_id: { type: string }
+    Problem:
+      type: object
+      required: [type, title, status, detail, success, code, errors, request_id]
+      properties:
+        type: { type: string, const: about:blank }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        success: { const: false }
+        code: { type: string }
+        errors: { type: array, items: { type: object } }
+        request_id: { type: string }
+  responses:
+    HealthSuccess:
+      description: Healthy runtime
+      headers: { X-Request-ID: { $ref: '#/components/headers/RequestID' } }
+      content: { application/json: { schema: { $ref: '#/components/schemas/Success' } } }
+    ReadySuccess:
+      description: Ready runtime
+      content: { application/json: { schema: { $ref: '#/components/schemas/Success' } } }
+    Unauthorized:
+      description: Authentication required
+      content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+    Unavailable:
+      description: Runtime is not ready
+      content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+  headers:
+    RequestID:
+      schema: { type: string }

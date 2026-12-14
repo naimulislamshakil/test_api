@@ -1,0 +1,63 @@
+openapi: 3.1.0
+info:
+  title: API Assurance Cloud API
+  version: 0.1.0
+  description: Cloud Phase 1.2 runtime endpoints. Authentication and tenant APIs are deferred.
+  license: { name: Internal pre-release, identifier: LicenseRef-Internal-PreRelease }
+servers:
+  - url: http://127.0.0.1:8080
+security: []
+paths:
+  /api/v1/health:
+    get:
+      summary: Check cloud runtime health
+      operationId: getCloudHealth
+      responses:
+        '200': { $ref: '#/components/responses/HealthSuccess' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/v1/ready:
+    get:
+      summary: Check cloud runtime readiness
+      operationId: getCloudReadiness
+      responses:
+        '200': { $ref: '#/components/responses/ReadySuccess' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+        '404': { $ref: '#/components/responses/NotFound' }
+components:
+  schemas:
+    Success:
+      type: object
+      required: [success, status_code, code, message, data, meta, request_id]
+      properties:
+        success: { const: true }
+        status_code: { type: integer }
+        code: { type: string }
+        message: { type: string }
+        data: { type: object }
+        meta: { type: object }
+        request_id: { type: string }
+    Problem:
+      type: object
+      required: [type, title, status, detail, success, code, errors, request_id]
+      properties:
+        type: { type: string, const: about:blank }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        success: { const: false }
+        code: { type: string }
+        errors: { type: array, items: { type: object } }
+        request_id: { type: string }
+  responses:
+    HealthSuccess:
+      description: Healthy runtime
+      content: { application/json: { schema: { $ref: '#/components/schemas/Success' } } }
+    ReadySuccess:
+      description: Ready runtime
+      content: { application/json: { schema: { $ref: '#/components/schemas/Success' } } }
+    Unavailable:
+      description: Runtime is not ready
+      content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+    NotFound:
+      description: Resource was not found
+      content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }

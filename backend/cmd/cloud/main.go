@@ -1,13 +1,36 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 
+	cloudconfig "example.invalid/api-testing-platform/backend/internal/cloud/config"
+	cloudserver "example.invalid/api-testing-platform/backend/internal/cloud/server"
 	"example.invalid/api-testing-platform/backend/internal/shared/buildinfo"
 )
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "version" { fmt.Println(buildinfo.String()); return }
-	fmt.Println("api-testing-platform cloud backend (foundation)")
+	if len(os.Args) > 1 && os.Args[1] == "version" {
+		fmt.Println(buildinfo.String())
+		return
+	}
+	cfg, err := cloudconfig.Load(nil)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	app, err := cloudserver.New(cfg, os.Stderr)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := app.Run(ctx, cfg.Shared.ShutdownTimeout); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 }

@@ -1,6 +1,6 @@
 # System Architecture
 
-The approved system is a modular monolith split into local execution and cloud control-plane executables, sharing contracts and engine libraries without circular dependencies. Electron mediates privileged local access to a loopback-only Go service; the frontend is untrusted renderer code. Cloud services use Gin and PostgreSQL; local services use Gin, SQLite/SQLCipher, and a persistent queue.
+The approved system is a modular monolith split into local execution and cloud control-plane executables, sharing contracts and engine libraries without circular dependencies. Phase 1.2 implements the Gin/net/http runtime boundary, typed configuration, health/readiness, response contracts, middleware, and local session security. Electron mediates privileged local access to a loopback-only Go service in a future phase; the frontend is untrusted renderer code. Cloud services use Gin and PostgreSQL in future phases; local services use Gin, SQLite/SQLCipher, and a persistent queue in future phases.
 
 ```mermaid
 flowchart LR

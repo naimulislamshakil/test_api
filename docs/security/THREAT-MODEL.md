@@ -1,3 +1,3 @@
 # Threat Model
 
-STRIDE is the approved model. Assets include credentials, tokens, tenant data, results, evidence, and execution control. Threats include renderer compromise, local API abuse, secret leakage, tenant breakout, malicious imports, SSRF, resource exhaustion, tool tampering, and unsafe testing. Mitigations are documented requirements and must be verified in later phases.
+STRIDE is the approved model. Assets include credentials, tokens, tenant data, results, evidence, and execution control. Phase 1.2 mitigates local API abuse with loopback binding, strict Host/Origin checks, per-process bearer tokens, constant-time comparison, request limits, safe errors, redaction, and panic recovery. Remaining threats include renderer compromise, secret leakage, tenant breakout, malicious imports, SSRF, tool tampering, and unsafe testing; their future mitigations must be verified in later phases.
