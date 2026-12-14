@@ -4,6 +4,7 @@ package database
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -47,9 +48,13 @@ func TestPostgresNativeTLS(t *testing.T) {
 			negative := integrationConfig(rejectedURL)
 			negative.Environment = "production"
 			negative.StartupTimeout = 2 * time.Second
-			_, err := OpenPool(ctx, negative)
+			pool, err := OpenPool(ctx, negative)
 			if err == nil {
+				t.Cleanup(pool.Close)
 				t.Fatal("invalid TLS connection unexpectedly succeeded")
+			}
+			if !errors.Is(err, ErrTLSVerification) {
+				t.Fatalf("TLS rejection was not certificate verification failure: %v", err)
 			}
 			if strings.Contains(err.Error(), "change-me") || strings.Contains(err.Error(), "sslrootcert") {
 				t.Fatalf("TLS error leaked sensitive configuration: %v", err)

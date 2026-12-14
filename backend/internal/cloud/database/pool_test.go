@@ -2,9 +2,20 @@ package database
 
 import (
 	"context"
+	"crypto/x509"
+	"errors"
 	"testing"
 	"time"
 )
+
+func TestTLSVerificationClassificationIsSafeAndSpecific(t *testing.T) {
+	if !isTLSVerificationFailure(&x509.HostnameError{Host: "db.example.invalid"}) {
+		t.Fatal("hostname verification failure was not classified")
+	}
+	if errors.Is(ErrTLSVerification, context.Canceled) {
+		t.Fatal("TLS sentinel unexpectedly aliases context cancellation")
+	}
+}
 
 func TestOpenPoolDisabledReturnsNil(t *testing.T) {
 	cfg, err := LoadConfig(func(string) string { return "" })

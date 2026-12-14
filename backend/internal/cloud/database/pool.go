@@ -3,13 +3,32 @@ package database
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// ErrTLSVerification identifies a rejected TLS certificate or protocol without
+// exposing connection strings, credentials, or low-level driver diagnostics.
+var ErrTLSVerification = errors.New("database TLS verification failed")
+
+func isTLSVerificationFailure(err error) bool {
+	var unknownAuthority *x509.UnknownAuthorityError
+	var hostname *x509.HostnameError
+	var invalid *x509.CertificateInvalidError
+	var roots *x509.SystemRootsError
+	if errors.As(err, &unknownAuthority) || errors.As(err, &hostname) ||
+		errors.As(err, &invalid) || errors.As(err, &roots) {
+		return true
+	}
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "tls") || strings.Contains(message, "certificate")
+}
 
 func OpenPool(ctx context.Context, cfg Config) (*pgxpool.Pool, error) {
 	if err := cfg.Validate(); err != nil {
@@ -42,6 +61,9 @@ func OpenPool(ctx context.Context, cfg Config) (*pgxpool.Pool, error) {
 	defer cancel()
 	if err := pool.Ping(pingCtx); err != nil {
 		pool.Close()
+		if cfg.Environment == "production" && isTLSVerificationFailure(err) {
+			return nil, ErrTLSVerification
+		}
 		return nil, fmt.Errorf("database health check failed")
 	}
 	return pool, nil
