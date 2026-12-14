@@ -2,7 +2,7 @@
 
 Temporary internal project identifier: `api-testing-platform`.
 
-Phase 1.1 is the foundation only: repository architecture, approved requirements, security policies, and three minimal Go executables. No HTTP listener, database, authentication, UI, testing engine, external tool, AI, or cloud-sync behavior is implemented.
+Phase 1.2 adds the validated Gin/net/http runtime foundation: local loopback-only and cloud servers, typed environment configuration, health/readiness endpoints, REST response contracts, request IDs, structured redacted logging, local process-session authentication, secure bootstrap output, request limits, and graceful shutdown. Databases, user authentication, testing engines, UI, synchronization, and external tools remain deferred.
 
 ## Quick start
 
@@ -13,7 +13,7 @@ make check
 make build
 ```
 
-The verified development toolchain is Go 1.27.5 and GNU Make 4.4.1; see `docs/development/TOOLCHAIN.md` for details.
+The verified development toolchain is Go 1.27.5 and GNU Make 4.4.1; see `docs/development/TOOLCHAIN.md` for details. Runtime configuration is documented in `.env.example`; Go does not automatically load that file.
 
 ## Repository map
 

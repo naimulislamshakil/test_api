@@ -31,4 +31,4 @@
 
 ## Current phase
 
-Phase 1.1 establishes repository structure, documentation, build information, and development checks only. HTTP servers, databases, authentication, UI, testing engines, tool installation, AI, synchronization, and deployment are out of scope.
+Phase 1.2 establishes typed configuration, Gin/net/http runtime foundations, REST contracts, middleware, observability, local process-session security, health/readiness, bootstrap, and lifecycle behavior. Databases, cloud user authentication, UI, testing engines, tools, AI, synchronization, and deployment remain out of scope.
