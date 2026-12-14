@@ -13,7 +13,7 @@ make check
 make build
 ```
 
-The current environment used for this initialization does not have Go installed; see `docs/roadmap/IMPLEMENTATION-STATUS.md` for verification status.
+The verified development toolchain is Go 1.27.5 and GNU Make 4.4.1; see `docs/development/TOOLCHAIN.md` for details.
 
 ## Repository map
 

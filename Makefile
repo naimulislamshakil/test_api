@@ -9,10 +9,10 @@ help:
 	@echo "Available: help fmt fmt-check vet test test-race build build-local build-cloud build-cli check clean"
 
 fmt:
-	cd $(MODULE_DIR) && gofmt -w $$(find . -name '*.go' -type f)
+	go -C $(MODULE_DIR) fmt ./...
 
 fmt-check:
-	@unformatted=$$(cd $(MODULE_DIR) && gofmt -l .); if [ -n "$$unformatted" ]; then echo "Unformatted Go files:"; echo "$$unformatted"; exit 1; fi
+	@unformatted=$$(gofmt -l $(MODULE_DIR)); if [ -n "$$unformatted" ]; then echo "Unformatted Go files:"; echo "$$unformatted"; exit 1; fi
 
 vet:
 	cd $(MODULE_DIR) && go vet ./...

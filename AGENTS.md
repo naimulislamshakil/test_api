@@ -21,6 +21,13 @@
 - Update implementation status after each phase.
 - Never claim a feature is implemented when it is only documented or scaffolded.
 - Never push, deploy, or publish without authorization.
+- Use a dedicated feature branch for every implementation phase or sub-phase.
+- Run mandatory local verification before committing; do not rely on CI alone.
+- Commit and push completed implementation work to its feature branch when authorized.
+- GitHub Actions is manual-trigger only; never add automatic push or pull-request triggers.
+- Never merge automatically into `develop`, `main`, or another protected branch.
+- Never deploy automatically.
+- Obtain explicit user approval before beginning the next phase.
 
 ## Current phase
 
