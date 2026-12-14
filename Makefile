@@ -4,10 +4,10 @@ OUT_DIR := out
 MODULE_DIR := backend
 BIN_EXT := $(shell go env GOEXE)
 
-.PHONY: help fmt fmt-check vet test test-shuffle test-race coverage test-integration test-sqlcipher build build-local build-local-sqlcipher build-cloud build-cli sqlc-generate db-up db-down security check clean
+.PHONY: help fmt fmt-check vet test test-shuffle test-race coverage coverage-gate test-integration test-sqlcipher build build-local build-local-sqlcipher build-cloud build-cli sqlc-generate db-up db-down security check clean
 
 help:
-	@echo "Available: help fmt fmt-check vet test test-shuffle test-race coverage test-integration test-sqlcipher build build-local build-local-sqlcipher build-cloud build-cli sqlc-generate db-up db-down security check clean"
+	@echo "Available: help fmt fmt-check vet test test-shuffle test-race coverage coverage-gate test-integration test-sqlcipher build build-local build-local-sqlcipher build-cloud build-cli sqlc-generate db-up db-down security check clean"
 
 fmt:
 	go -C $(MODULE_DIR) fmt ./...
@@ -36,6 +36,14 @@ test-sqlcipher:
 
 coverage:
 	cd $(MODULE_DIR) && go test -coverprofile coverage.out ./... && go tool cover -func coverage.out
+
+coverage-gate:
+	cd $(MODULE_DIR) && go test -coverprofile database-coverage.out ./database/postgres ./internal/cloud/database ./internal/local/database ./internal/shared/database
+	./scripts/coverage-gate.sh database-coverage.out \
+		example.invalid/api-testing-platform/backend/database/postgres=database/postgres \
+		example.invalid/api-testing-platform/backend/internal/cloud/database=internal/cloud/database \
+		example.invalid/api-testing-platform/backend/internal/local/database=internal/local/database \
+		example.invalid/api-testing-platform/backend/internal/shared/database=internal/shared/database
 
 sqlc-generate:
 	cd $(MODULE_DIR) && go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 generate

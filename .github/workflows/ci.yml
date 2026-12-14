@@ -44,6 +44,15 @@ jobs:
       - name: Database package coverage report
         if: always()
         run: go -C backend test -coverprofile=database-coverage.out ./database/postgres ./internal/cloud/database ./internal/local/database ./internal/shared/database && go -C backend tool cover -func=database-coverage.out
+      - name: Database package coverage gate
+        if: always()
+        shell: bash
+        run: |
+          ./scripts/coverage-gate.sh database-coverage.out \
+            example.invalid/api-testing-platform/backend/database/postgres=database/postgres \
+            example.invalid/api-testing-platform/backend/internal/cloud/database=internal/cloud/database \
+            example.invalid/api-testing-platform/backend/internal/local/database=internal/local/database \
+            example.invalid/api-testing-platform/backend/internal/shared/database=internal/shared/database
       - name: Module verification
         if: always()
         run: go -C backend mod verify
@@ -132,6 +141,12 @@ jobs:
         env:
           CGO_ENABLED: '1'
         run: go -C backend test -tags sqlcipher -coverprofile=sqlcipher-coverage.out ./internal/local/database && go -C backend tool cover -func=sqlcipher-coverage.out
+      - name: SQLCipher package coverage gate
+        if: always()
+        env:
+          CGO_ENABLED: '1'
+        shell: bash
+        run: ./scripts/coverage-gate.sh sqlcipher-coverage.out example.invalid/api-testing-platform/backend/internal/local/database=internal/local/database
       - name: SQLCipher-enabled local build
         if: always()
         env:
