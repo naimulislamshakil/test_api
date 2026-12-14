@@ -9,6 +9,7 @@ import (
 
 type Config struct {
 	Enabled     bool
+	Root        string
 	Path        string
 	BusyTimeout int
 }
@@ -17,7 +18,10 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
-	c := Config{Path: strings.TrimSpace(getenv("LOCAL_DATABASE_PATH")), BusyTimeout: 5000}
+	c := Config{Root: strings.TrimSpace(getenv("LOCAL_DATABASE_ROOT")), Path: strings.TrimSpace(getenv("LOCAL_DATABASE_PATH")), BusyTimeout: 5000}
+	if c.Root == "" {
+		c.Root = "./database-data"
+	}
 	raw := strings.TrimSpace(getenv("LOCAL_DATABASE_ENABLED"))
 	if raw == "" {
 		c.Enabled = c.Path != ""
@@ -47,6 +51,9 @@ func (c Config) Validate() error {
 	}
 	if c.Path == "" {
 		return fmt.Errorf("local database path is required when enabled")
+	}
+	if c.Root == "" {
+		return fmt.Errorf("local database root is required when enabled")
 	}
 	if c.BusyTimeout <= 0 {
 		return fmt.Errorf("local database busy timeout must be positive")

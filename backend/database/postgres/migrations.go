@@ -25,27 +25,41 @@ func RunMigrations(ctx context.Context, pool *pgxpool.Pool, up bool) error {
 	defer db.Close()
 	driver, err := postgres.WithInstance(db, &postgres.Config{})
 	if err != nil {
-		return fmt.Errorf("postgres migration driver: %w", err)
+		return fmt.Errorf("postgres migration driver unavailable")
 	}
 	source, err := iofs.New(migrationFS, "migrations")
 	if err != nil {
-		return fmt.Errorf("postgres migration source: %w", err)
+		return fmt.Errorf("postgres migration source unavailable")
 	}
 	m, err := migrate.NewWithInstance("iofs", source, "postgres", driver)
 	if err != nil {
-		return fmt.Errorf("postgres migrator: %w", err)
+		return fmt.Errorf("postgres migrator unavailable")
 	}
 	defer func() { _, _ = m.Close() }()
 	if err := db.PingContext(ctx); err != nil {
-		return fmt.Errorf("postgres migration connection: %w", err)
+		return fmt.Errorf("postgres migration connection failed")
 	}
 	if up {
 		err = m.Up()
 	} else {
-		err = m.Down()
+		// Controlled rollback is one migration step, never down-all.
+		err = m.Steps(-1)
 	}
 	if err != nil && err != migrate.ErrNoChange {
-		return fmt.Errorf("postgres migration: %w", err)
+		return fmt.Errorf("postgres migration failed")
 	}
 	return nil
+}
+
+func MigrationVersion(ctx context.Context, pool *pgxpool.Pool) (int, bool, error) {
+	if pool == nil {
+		return -1, false, fmt.Errorf("postgres pool is required")
+	}
+	var version int
+	var dirty bool
+	err := pool.QueryRow(ctx, "SELECT version, dirty FROM schema_migrations LIMIT 1").Scan(&version, &dirty)
+	if err != nil {
+		return -1, false, fmt.Errorf("postgres migration version unavailable")
+	}
+	return version, dirty, nil
 }

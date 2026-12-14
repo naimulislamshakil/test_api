@@ -9,6 +9,7 @@ import (
 	"time"
 
 	localconfig "example.invalid/api-testing-platform/backend/internal/local/config"
+	localdb "example.invalid/api-testing-platform/backend/internal/local/database"
 	localserver "example.invalid/api-testing-platform/backend/internal/local/server"
 	"example.invalid/api-testing-platform/backend/internal/local/session"
 	"example.invalid/api-testing-platform/backend/internal/shared/buildinfo"
@@ -30,6 +31,20 @@ func main() {
 		os.Exit(1)
 	}
 	defer app.Listener.Close()
+	localDBConfig, err := localdb.LoadConfig(nil)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if localDBConfig.Enabled {
+		if db, openErr := localdb.Open(context.Background(), localDBConfig, nil); openErr != nil {
+			// The local runtime stays alive but locked; no plaintext substitute is used.
+			app.Readiness.SetReady(false)
+			fmt.Fprintln(os.Stderr, "local database locked")
+		} else if db != nil {
+			defer db.Close()
+		}
+	}
 	if cfg.Bootstrap {
 		if session.IsInteractive(os.Stdout) {
 			_ = app.Listener.Close()

@@ -19,22 +19,26 @@ func OpenPool(ctx context.Context, cfg Config) (*pgxpool.Pool, error) {
 	}
 	parsed, err := pgxpool.ParseConfig(cfg.URL)
 	if err != nil {
-		return nil, fmt.Errorf("database configuration is invalid: %w", err)
+		return nil, fmt.Errorf("database configuration is invalid")
 	}
 	parsed.MinConns = cfg.MinConns
 	parsed.MaxConns = cfg.MaxConns
 	parsed.MaxConnLifetime = cfg.MaxConnLifetime
 	parsed.MaxConnIdleTime = cfg.MaxConnIdleTime
 	parsed.HealthCheckPeriod = cfg.HealthCheckPeriod
+	parsed.ConnConfig.ConnectTimeout = cfg.ConnectionTimeout
+	if cfg.Environment == "production" && (parsed.ConnConfig.TLSConfig == nil || parsed.ConnConfig.TLSConfig.InsecureSkipVerify || parsed.ConnConfig.TLSConfig.ServerName == "") {
+		return nil, fmt.Errorf("production cloud database TLS verification is not enabled")
+	}
 	pool, err := pgxpool.NewWithConfig(ctx, parsed)
 	if err != nil {
-		return nil, fmt.Errorf("database pool could not be created: %w", err)
+		return nil, fmt.Errorf("database pool could not be created")
 	}
-	pingCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	pingCtx, cancel := context.WithTimeout(ctx, cfg.StartupTimeout)
 	defer cancel()
 	if err := pool.Ping(pingCtx); err != nil {
 		pool.Close()
-		return nil, fmt.Errorf("database health check failed: %w", err)
+		return nil, fmt.Errorf("database health check failed")
 	}
 	return pool, nil
 }
@@ -47,12 +51,18 @@ func HealthCheck(ctx context.Context, pool *pgxpool.Pool) error {
 }
 
 func WithTransaction(ctx context.Context, pool *pgxpool.Pool, fn func(pgx.Tx) error) (err error) {
+	return withTransactionTimeout(ctx, pool, 5*time.Second, fn)
+}
+
+func withTransactionTimeout(ctx context.Context, pool *pgxpool.Pool, cleanupTimeout time.Duration, fn func(pgx.Tx) error) (err error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() {
-		if rollbackErr := tx.Rollback(ctx); rollbackErr != nil && !errors.Is(rollbackErr, pgx.ErrTxClosed) {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
+		defer cancel()
+		if rollbackErr := tx.Rollback(cleanupCtx); rollbackErr != nil && !errors.Is(rollbackErr, pgx.ErrTxClosed) {
 			err = errors.Join(err, rollbackErr)
 		}
 	}()

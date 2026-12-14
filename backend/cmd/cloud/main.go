@@ -8,8 +8,10 @@ import (
 	"syscall"
 
 	cloudconfig "example.invalid/api-testing-platform/backend/internal/cloud/config"
+	clouddb "example.invalid/api-testing-platform/backend/internal/cloud/database"
 	cloudserver "example.invalid/api-testing-platform/backend/internal/cloud/server"
 	"example.invalid/api-testing-platform/backend/internal/shared/buildinfo"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func main() {
@@ -21,6 +23,22 @@ func main() {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
+	}
+	dbCfg, err := clouddb.LoadConfig(nil)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	var pool *pgxpool.Pool
+	if dbCfg.Enabled {
+		ctx, cancel := context.WithTimeout(context.Background(), dbCfg.StartupTimeout)
+		pool, err = clouddb.OpenPool(ctx, dbCfg)
+		cancel()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "cloud database unavailable")
+			os.Exit(1)
+		}
+		defer pool.Close()
 	}
 	app, err := cloudserver.New(cfg, os.Stderr)
 	if err != nil {

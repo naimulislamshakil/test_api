@@ -19,6 +19,7 @@ jobs:
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: '1.27.x'
+          cache-dependency-path: backend/go.sum
           cache: true
       - name: Formatting
         run: test -z "$(gofmt -l backend)"
@@ -26,11 +27,93 @@ jobs:
         run: go -C backend vet ./...
       - name: Unit tests
         run: go -C backend test ./...
+      - name: Shuffle tests
+        run: go -C backend test -shuffle=on -count=1 ./...
       - name: Race tests
         run: go -C backend test -race ./...
+      - name: Coverage
+        run: go -C backend test -coverprofile=coverage.out ./...
+      - name: Module verification
+        run: go -C backend mod verify
+      - name: sqlc consistency
+        run: go -C backend run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 generate && git diff --exit-code -- backend/internal/cloud/database/generated backend/internal/local/database/generated
+      - name: Untagged local build is fail-closed
+        run: go -C backend build ./cmd/local
       - name: Build local
         run: go -C backend build ./cmd/local
       - name: Build cloud
         run: go -C backend build ./cmd/cloud
       - name: Build CLI
         run: go -C backend build ./cmd/cli
+
+  postgres-integration:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: backend/go.sum
+          cache: true
+      - name: Start isolated PostgreSQL
+        run: docker compose -f infrastructure/docker/compose.yaml up -d --wait postgres
+      - name: Run PostgreSQL integration and privilege tests
+        env:
+          TEST_DATABASE_URL: postgres://api_runtime:change-me-runtime-local-only@127.0.0.1:5432/api_dev?sslmode=disable&options=-csearch_path%3Dapp
+          TEST_MIGRATION_DATABASE_URL: postgres://api_migrator:change-me-migration-local-only@127.0.0.1:5432/api_dev?sslmode=disable&options=-csearch_path%3Dapp
+        run: go -C backend test -tags integration -count=1 ./internal/cloud/database
+      - name: Stop isolated PostgreSQL
+        if: always()
+        run: docker compose -f infrastructure/docker/compose.yaml down -v
+
+  sqlcipher-integration:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Set up native SQLCipher prerequisites
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y gcc libssl-dev pkg-config
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: backend/go.sum
+          cache: true
+      - name: SQLCipher encrypted integration tests
+        env:
+          CGO_ENABLED: '1'
+        run: go -C backend test -tags sqlcipher -count=1 ./internal/local/database
+      - name: SQLCipher-enabled local build
+        env:
+          CGO_ENABLED: '1'
+        run: go -C backend build -tags sqlcipher ./cmd/local
+
+  security-tooling:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: backend/go.sum
+          cache: true
+      - name: Dependency integrity
+        run: go -C backend mod verify
+      - name: Vulnerability scan
+        run: cd backend && go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+      - name: Secret scan
+        run: '! git grep -n -E "AKIA[0-9A-Z]{16}|-----BEGIN (RSA|OPENSSH|EC|PRIVATE) KEY-----|ghp_[A-Za-z0-9]{20,}" -- . ":!backend/go.sum"'
+      - name: Docker Compose validation
+        run: docker compose -f infrastructure/docker/compose.yaml config --quiet
+      - name: Makefile validation
+        run: make help
