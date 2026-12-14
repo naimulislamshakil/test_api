@@ -79,6 +79,41 @@ func TestPrepareDatabasePathRejectsTraversal(t *testing.T) {
 	}
 }
 
+func TestPrepareDatabasePathRejectsMissingAndBoundaryConfusion(t *testing.T) {
+	if _, err := PrepareDatabasePathWithin("", "db.sqlite3"); err == nil {
+		t.Fatal("expected missing root error")
+	}
+	root := secureTestDatabaseRoot(t)
+	confusing := root + "-sibling"
+	if err := os.Mkdir(confusing, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PrepareDatabasePathWithin(root, filepath.Join(confusing, "db.sqlite3")); err == nil {
+		t.Fatal("expected sibling root to be rejected")
+	}
+}
+
+func TestPrepareDatabasePathRejectsNonDirectoryAncestorAndUnsafeDatabaseFile(t *testing.T) {
+	root := secureTestDatabaseRoot(t)
+	ancestor := filepath.Join(root, "not-a-directory")
+	if err := os.WriteFile(ancestor, []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PrepareDatabasePathWithin(root, filepath.Join(ancestor, "db.sqlite3")); err == nil {
+		t.Fatal("expected non-directory ancestor rejection")
+	}
+	databasePath := filepath.Join(root, "existing.sqlite3")
+	if err := os.WriteFile(databasePath, []byte("db"), 0640); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix mode permissions are not Windows ACL verification")
+	}
+	if _, err := PrepareDatabasePathWithin(root, databasePath); err == nil {
+		t.Fatal("expected insecure database file rejection")
+	}
+}
+
 func TestPrepareDatabasePathRejectsParentSymlink(t *testing.T) {
 	root := secureTestDatabaseRoot(t)
 	target := filepath.Join(t.TempDir(), "target")
@@ -109,6 +144,17 @@ func TestValidateDatabaseSidecarsRejectsUnsafeEntries(t *testing.T) {
 	}
 	if err := ValidateDatabaseSidecars(path); err == nil {
 		t.Fatal("expected migration lock symlink rejection")
+	}
+}
+
+func TestValidateDatabaseSidecarsRejectsSpecialFiles(t *testing.T) {
+	root := secureTestDatabaseRoot(t)
+	path := filepath.Join(root, "local.sqlite3")
+	if err := os.Mkdir(path+"-shm", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateDatabaseSidecars(path); err == nil {
+		t.Fatal("expected directory sidecar rejection")
 	}
 }
 

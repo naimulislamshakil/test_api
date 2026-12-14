@@ -4,24 +4,29 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"math/big"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
 )
 
-type packageSpec struct {
-	name string
-	dir  string
-}
+const maxCoverageLine = 1024 * 1024
 
-type packageCoverage struct {
-	statements int
-	covered    int
+type packageSpec struct{ name, dir string }
+type packageCoverage struct{ statements, covered uint64 }
+type coverageBlock struct {
+	file                   string
+	startLine, startColumn int
+	endLine, endColumn     int
+	statements, executions uint64
 }
+type multiSpec []packageSpec
 
 func main() {
 	profile := flag.String("profile", "", "coverage profile path")
@@ -43,6 +48,25 @@ func main() {
 	}
 }
 
+func (m *multiSpec) String() string { return "" }
+func (m *multiSpec) Set(value string) error {
+	name, dir, ok := strings.Cut(value, "=")
+	if !ok || !validPackageName(name) || strings.TrimSpace(dir) == "" {
+		return fmt.Errorf("invalid package specification %q", value)
+	}
+	for _, existing := range *m {
+		if existing.name == name {
+			return fmt.Errorf("duplicate package specification %q", name)
+		}
+	}
+	*m = append(*m, packageSpec{name: name, dir: filepath.Clean(dir)})
+	return nil
+}
+
+func validPackageName(name string) bool {
+	return name != "" && name == path.Clean(name) && !strings.HasPrefix(name, "/") && !strings.Contains(name, "\\") && !strings.Contains(name, "//") && name != "." && name != ".." && !strings.HasPrefix(name, "../")
+}
+
 func validate(result map[string]packageCoverage, specs []packageSpec, threshold int, out, errOut io.Writer) error {
 	failed := false
 	for _, spec := range specs {
@@ -52,100 +76,242 @@ func validate(result map[string]packageCoverage, specs []packageSpec, threshold 
 			failed = true
 			continue
 		}
-		percent := float64(coverage.covered) * 100 / float64(coverage.statements)
-		fmt.Fprintf(out, "%s: %.1f%% (required %d%%)\n", spec.name, percent, threshold)
-		if coverage.covered*100 < threshold*coverage.statements {
+		fmt.Fprintf(out, "%s: %.1f%% (%d/%d statements; required %d%%)\n", spec.name, float64(coverage.covered)*100/float64(coverage.statements), coverage.covered, coverage.statements, threshold)
+		actual := new(big.Rat).SetFrac(new(big.Int).SetUint64(coverage.covered), new(big.Int).SetUint64(coverage.statements))
+		if actual.Cmp(new(big.Rat).SetFrac64(int64(threshold), 100)) < 0 {
 			failed = true
 		}
 	}
 	if failed {
-		return fmt.Errorf("coverage threshold not met")
+		return errors.New("coverage threshold not met")
 	}
-	return nil
-}
-
-type multiSpec []packageSpec
-
-func (m *multiSpec) String() string { return "" }
-func (m *multiSpec) Set(value string) error {
-	name, dir, ok := strings.Cut(value, "=")
-	if !ok || name == "" || dir == "" {
-		return fmt.Errorf("invalid package specification %q", value)
-	}
-	*m = append(*m, packageSpec{name: name, dir: filepath.Clean(dir)})
 	return nil
 }
 
 func measure(profile string, specs []packageSpec) (map[string]packageCoverage, error) {
+	if err := validateSpecs(specs); err != nil {
+		return nil, err
+	}
 	file, err := os.Open(profile)
 	if err != nil {
 		return nil, fmt.Errorf("open coverage profile: %w", err)
 	}
 	defer file.Close()
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 4096), maxCoverageLine)
+	mode, err := readMode(scanner)
+	if err != nil {
+		return nil, err
+	}
 	result := make(map[string]packageCoverage, len(specs))
 	for _, spec := range specs {
 		result[spec.name] = packageCoverage{}
 	}
-	scanner := bufio.NewScanner(file)
-	first := true
+	blocks := make(map[string]coverageBlock)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
-		if line == "" || (first && strings.HasPrefix(line, "mode:")) {
-			first = false
+		if line == "" {
 			continue
 		}
-		first = false
-		fields := strings.Fields(line)
-		if len(fields) != 3 {
-			return nil, fmt.Errorf("malformed coverage profile line %q", line)
+		if strings.HasPrefix(line, "mode:") {
+			return nil, errors.New("coverage header must appear exactly once at the beginning")
 		}
-		separator := strings.LastIndex(fields[0], ":")
-		if separator <= 0 {
-			return nil, fmt.Errorf("malformed coverage profile location %q", fields[0])
+		block, err := parseBlock(line, mode)
+		if err != nil {
+			return nil, err
 		}
-		filePart := fields[0][:separator]
-		statements, err := strconv.Atoi(fields[1])
-		if err != nil || statements < 0 {
-			return nil, fmt.Errorf("malformed coverage statement count %q", fields[1])
+		owner, err := owningPackage(block.file, specs)
+		if err != nil {
+			return nil, err
 		}
-		hits, err := strconv.Atoi(fields[2])
-		if err != nil || hits < 0 {
-			return nil, fmt.Errorf("malformed coverage hit count %q", fields[2])
-		}
-		if statements == 0 {
+		if owner == "" {
 			continue
 		}
-		for _, spec := range specs {
-			if strings.HasPrefix(filepath.ToSlash(filePart), strings.TrimSuffix(spec.name, "/")+"/") {
-				coverage := result[spec.name]
-				coverage.statements += statements
-				if hits > 0 {
-					coverage.covered += statements
+		key := blockKey(block)
+		if previous, exists := blocks[key]; exists {
+			if previous.statements != block.statements {
+				return nil, fmt.Errorf("conflicting duplicate coverage block %q", key)
+			}
+			if mode == "set" {
+				if block.executions > previous.executions {
+					previous.executions = block.executions
 				}
-				result[spec.name] = coverage
-				continue
+			} else if ^uint64(0)-previous.executions < block.executions {
+				return nil, fmt.Errorf("coverage execution count overflow for %q", key)
+			} else {
+				previous.executions += block.executions
 			}
-			dir, err := filepath.Abs(spec.dir)
-			if err != nil {
-				return nil, fmt.Errorf("resolve package directory: %w", err)
-			}
-			path, err := filepath.Abs(filepath.FromSlash(filePart))
-			if err != nil {
-				return nil, fmt.Errorf("resolve coverage file: %w", err)
-			}
-			rel, err := filepath.Rel(dir, path)
-			if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				coverage := result[spec.name]
-				coverage.statements += statements
-				if hits > 0 {
-					coverage.covered += statements
-				}
-				result[spec.name] = coverage
+			blocks[key] = previous
+			continue
+		}
+		for existingKey, existing := range blocks {
+			if existing.file == block.file && rangesOverlap(existing, block) {
+				return nil, fmt.Errorf("overlapping coverage blocks %q and %q", existingKey, key)
 			}
 		}
+		blocks[key] = block
+		coverage := result[owner]
+		if ^uint64(0)-coverage.statements < block.statements {
+			return nil, fmt.Errorf("coverage statement count overflow for %q", owner)
+		}
+		coverage.statements += block.statements
+		if block.executions > 0 {
+			if ^uint64(0)-coverage.covered < block.statements {
+				return nil, fmt.Errorf("covered statement count overflow for %q", owner)
+			}
+			coverage.covered += block.statements
+		}
+		result[owner] = coverage
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, fmt.Errorf("read coverage profile: %w", err)
 	}
+	if len(blocks) == 0 {
+		return result, errors.New("coverage profile contains no coverage blocks")
+	}
 	return result, nil
+}
+
+func validateSpecs(specs []packageSpec) error {
+	seen := make(map[string]struct{}, len(specs))
+	for _, spec := range specs {
+		if !validPackageName(spec.name) || strings.TrimSpace(spec.dir) == "" {
+			return fmt.Errorf("invalid package specification %q", spec.name)
+		}
+		if _, exists := seen[spec.name]; exists {
+			return fmt.Errorf("duplicate package specification %q", spec.name)
+		}
+		seen[spec.name] = struct{}{}
+	}
+	return nil
+}
+
+func readMode(scanner *bufio.Scanner) (string, error) {
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		if !strings.HasPrefix(line, "mode:") || strings.TrimSpace(strings.TrimPrefix(line, "mode:")) == "" {
+			return "", errors.New("coverage profile is missing a valid header")
+		}
+		mode := strings.TrimSpace(strings.TrimPrefix(line, "mode:"))
+		if mode != "set" && mode != "count" && mode != "atomic" {
+			return "", fmt.Errorf("unsupported coverage mode %q", mode)
+		}
+		return mode, nil
+	}
+	if err := scanner.Err(); err != nil {
+		return "", fmt.Errorf("read coverage header: %w", err)
+	}
+	return "", errors.New("coverage profile is empty")
+}
+
+func parseBlock(line, mode string) (coverageBlock, error) {
+	fields := strings.Fields(line)
+	if len(fields) != 3 {
+		return coverageBlock{}, fmt.Errorf("malformed coverage profile line %q", line)
+	}
+	location := strings.LastIndex(fields[0], ":")
+	if location <= 0 {
+		return coverageBlock{}, fmt.Errorf("malformed coverage profile location %q", fields[0])
+	}
+	fileName := canonicalPath(fields[0][:location])
+	start, end, err := parseRange(fields[0][location+1:])
+	if err != nil {
+		return coverageBlock{}, err
+	}
+	statements, err := strconv.ParseUint(fields[1], 10, 64)
+	if err != nil {
+		return coverageBlock{}, fmt.Errorf("invalid statement count %q", fields[1])
+	}
+	executions, err := strconv.ParseUint(fields[2], 10, 64)
+	if err != nil {
+		return coverageBlock{}, fmt.Errorf("invalid execution count %q", fields[2])
+	}
+	if mode == "set" && executions > 1 {
+		return coverageBlock{}, fmt.Errorf("set coverage execution count must be 0 or 1, got %d", executions)
+	}
+	return coverageBlock{file: fileName, startLine: start.line, startColumn: start.column, endLine: end.line, endColumn: end.column, statements: statements, executions: executions}, nil
+}
+
+type sourcePosition struct{ line, column int }
+
+func parseRange(value string) (sourcePosition, sourcePosition, error) {
+	parts := strings.Split(value, ",")
+	if len(parts) != 2 {
+		return sourcePosition{}, sourcePosition{}, fmt.Errorf("invalid coverage block range %q", value)
+	}
+	start, err := parsePosition(parts[0])
+	if err != nil {
+		return sourcePosition{}, sourcePosition{}, err
+	}
+	end, err := parsePosition(parts[1])
+	if err != nil {
+		return sourcePosition{}, sourcePosition{}, err
+	}
+	if end.line < start.line || end.line == start.line && end.column < start.column {
+		return sourcePosition{}, sourcePosition{}, fmt.Errorf("coverage block range is reversed %q", value)
+	}
+	return start, end, nil
+}
+
+func parsePosition(value string) (sourcePosition, error) {
+	parts := strings.Split(value, ".")
+	if len(parts) != 2 {
+		return sourcePosition{}, fmt.Errorf("invalid coverage position %q", value)
+	}
+	line, err := strconv.Atoi(parts[0])
+	if err != nil || line < 1 {
+		return sourcePosition{}, fmt.Errorf("invalid coverage line %q", value)
+	}
+	column, err := strconv.Atoi(parts[1])
+	if err != nil || column < 1 {
+		return sourcePosition{}, fmt.Errorf("invalid coverage column %q", value)
+	}
+	return sourcePosition{line: line, column: column}, nil
+}
+
+func canonicalPath(value string) string {
+	return strings.TrimPrefix(path.Clean(strings.ReplaceAll(value, "\\", "/")), "./")
+}
+
+func owningPackage(file string, specs []packageSpec) (string, error) {
+	matches := make([]string, 0, 1)
+	for _, spec := range specs {
+		if sourceBelongsToPackage(file, spec) {
+			matches = append(matches, spec.name)
+		}
+	}
+	if len(matches) > 1 {
+		return "", fmt.Errorf("ambiguous package ownership for source %q", file)
+	}
+	if len(matches) == 1 {
+		return matches[0], nil
+	}
+	return "", nil
+}
+
+func sourceBelongsToPackage(file string, spec packageSpec) bool {
+	file = canonicalPath(file)
+	for _, dir := range []string{spec.name, spec.dir} {
+		dir = canonicalPath(dir)
+		if strings.HasPrefix(file, dir+"/") && !strings.Contains(strings.TrimPrefix(file, dir+"/"), "/") {
+			return true
+		}
+	}
+	return false
+}
+
+func blockKey(block coverageBlock) string {
+	return fmt.Sprintf("%s:%d.%d,%d.%d", block.file, block.startLine, block.startColumn, block.endLine, block.endColumn)
+}
+func rangesOverlap(a, b coverageBlock) bool {
+	if a.file != b.file || blockKey(a) == blockKey(b) {
+		return false
+	}
+	return positionLess(a.startLine, a.startColumn, b.endLine, b.endColumn) && positionLess(b.startLine, b.startColumn, a.endLine, a.endColumn)
+}
+func positionLess(aLine, aColumn, bLine, bColumn int) bool {
+	return aLine < bLine || aLine == bLine && aColumn < bColumn
 }

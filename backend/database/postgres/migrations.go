@@ -73,22 +73,30 @@ func MigrationVersion(ctx context.Context, pool *pgxpool.Pool) (int, bool, error
 		return -1, false, fmt.Errorf("postgres migration version unavailable")
 	}
 	defer rows.Close()
-	var version int
-	var dirty bool
-	count := 0
+	metadata := make([]migrationMetadata, 0, 1)
 	for rows.Next() {
-		if err := rows.Scan(&version, &dirty); err != nil {
+		var entry migrationMetadata
+		if err := rows.Scan(&entry.version, &entry.dirty); err != nil {
 			return -1, false, fmt.Errorf("postgres migration metadata invalid")
 		}
-		count++
-		if count > 1 {
-			return -1, false, fmt.Errorf("postgres migration metadata invalid")
-		}
+		metadata = append(metadata, entry)
 	}
-	if err := rows.Err(); err != nil || count != 1 || version < 0 {
+	if err := rows.Err(); err != nil {
 		return -1, false, fmt.Errorf("postgres migration metadata invalid")
 	}
-	return version, dirty, nil
+	return interpretMigrationMetadata(metadata)
+}
+
+type migrationMetadata struct {
+	version int
+	dirty   bool
+}
+
+func interpretMigrationMetadata(metadata []migrationMetadata) (int, bool, error) {
+	if len(metadata) != 1 || metadata[0].version < 0 {
+		return -1, false, fmt.Errorf("postgres migration metadata invalid")
+	}
+	return metadata[0].version, metadata[0].dirty, nil
 }
 
 // ExpectedMigrationVersion derives the required schema version from the
