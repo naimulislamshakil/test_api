@@ -10,3 +10,5 @@ The database and migration foundation is implemented on `feature/phase-1.3-datab
 The final remediation adds deterministic per-package ordinary and SQLCipher coverage gates and validator regression tests. The gates intentionally fail the current below-target measurements until meaningful package coverage is raised. No CI run was dispatched for this remediation; native execution and independent security review remain pending.
 
 Phase 1.3 R1 adds strict coverage-profile parsing, exact package attribution, and meaningful PostgreSQL, cloud, local, shared, and coverage-gate tests. Current ordinary measurements are PostgreSQL 25.7%, cloud 67.6%, local 94.1%, and shared 51.9%; the approved 85% per-package target remains unmet for three packages. See `docs/security/PHASE-1.3-R1-COVERAGE-REMEDIATION-REPORT.md`.
+
+R1 targeted correction fixes duplicate-block finalization, independent inventory validation, canonical source identities, non-quadratic overlap validation, and lifecycle-test synchronization. Native R2/R3 verification and the remaining ordinary coverage gates are still pending; see `docs/security/PHASE-1.3-R1-TARGETED-CORRECTION-REPORT.md`.

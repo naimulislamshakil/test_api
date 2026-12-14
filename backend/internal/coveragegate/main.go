@@ -1,5 +1,5 @@
 // Command coveragegate validates per-package statement coverage from a Go
-// coverage profile. It deliberately does not accept combined averages.
+// coverage profile and an independently generated instrumentation inventory.
 package main
 
 import (
@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -20,25 +21,32 @@ const maxCoverageLine = 1024 * 1024
 
 type packageSpec struct{ name, dir string }
 type packageCoverage struct{ statements, covered uint64 }
+type sourcePosition struct{ line, column int }
 type coverageBlock struct {
 	file                   string
+	identity               string
 	startLine, startColumn int
 	endLine, endColumn     int
 	statements, executions uint64
+}
+type parsedProfile struct {
+	mode   string
+	blocks map[string]coverageBlock
 }
 type multiSpec []packageSpec
 
 func main() {
 	profile := flag.String("profile", "", "coverage profile path")
+	inventory := flag.String("inventory", "", "independent instrumentation inventory profile path")
 	threshold := flag.Int("threshold", 85, "minimum statement coverage percentage")
 	var specs multiSpec
 	flag.Var(&specs, "package", "required package in the form import/path=directory")
 	flag.Parse()
-	if *profile == "" || len(specs) == 0 || *threshold < 0 || *threshold > 100 {
-		fmt.Fprintln(os.Stderr, "usage: coveragegate -profile FILE -threshold PERCENT -package import/path=directory [...]")
+	if *profile == "" || *inventory == "" || len(specs) == 0 || *threshold < 0 || *threshold > 100 {
+		fmt.Fprintln(os.Stderr, "usage: coveragegate -profile FILE -inventory FILE -threshold PERCENT -package import/path=directory [...]")
 		os.Exit(2)
 	}
-	result, err := measure(*profile, specs)
+	result, err := measure(*profile, *inventory, specs)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -57,6 +65,9 @@ func (m *multiSpec) Set(value string) error {
 	for _, existing := range *m {
 		if existing.name == name {
 			return fmt.Errorf("duplicate package specification %q", name)
+		}
+		if canonicalPath(existing.dir) == canonicalPath(dir) {
+			return fmt.Errorf("duplicate package directory %q", dir)
 		}
 	}
 	*m = append(*m, packageSpec{name: name, dir: filepath.Clean(dir)})
@@ -88,24 +99,91 @@ func validate(result map[string]packageCoverage, specs []packageSpec, threshold 
 	return nil
 }
 
-func measure(profile string, specs []packageSpec) (map[string]packageCoverage, error) {
+func measure(profile, inventory string, specs []packageSpec) (map[string]packageCoverage, error) {
 	if err := validateSpecs(specs); err != nil {
 		return nil, err
 	}
-	file, err := os.Open(profile)
+	candidate, err := parseProfile(profile, specs)
 	if err != nil {
-		return nil, fmt.Errorf("open coverage profile: %w", err)
+		return nil, fmt.Errorf("candidate profile: %w", err)
+	}
+	expected, err := parseProfile(inventory, specs)
+	if err != nil {
+		return nil, fmt.Errorf("inventory profile: %w", err)
+	}
+	if candidate.mode != expected.mode {
+		return nil, fmt.Errorf("profile mode %q does not match inventory mode %q", candidate.mode, expected.mode)
+	}
+	if err := validateInventory(candidate.blocks, expected.blocks); err != nil {
+		return nil, err
+	}
+	result := make(map[string]packageCoverage, len(specs))
+	for _, spec := range specs {
+		result[spec.name] = packageCoverage{}
+	}
+	blocksByPackage := make(map[string][]coverageBlock, len(specs))
+	for _, block := range candidate.blocks {
+		owner, ok := blockOwner(block.identity, specs)
+		if !ok {
+			return nil, fmt.Errorf("coverage block has no required package owner: %s", block.identity)
+		}
+		blocksByPackage[owner] = append(blocksByPackage[owner], block)
+	}
+	for _, spec := range specs {
+		blocks := blocksByPackage[spec.name]
+		sort.Slice(blocks, func(i, j int) bool { return blockLess(blocks[i], blocks[j]) })
+		for i := 1; i < len(blocks); i++ {
+			if rangesOverlap(blocks[i-1], blocks[i]) {
+				return nil, fmt.Errorf("overlapping coverage blocks in %s", blocks[i].identity)
+			}
+		}
+		for _, block := range blocks {
+			coverage := result[spec.name]
+			if ^uint64(0)-coverage.statements < block.statements {
+				return nil, fmt.Errorf("coverage statement count overflow for %s", spec.name)
+			}
+			coverage.statements += block.statements
+			if block.executions > 0 {
+				if ^uint64(0)-coverage.covered < block.statements {
+					return nil, fmt.Errorf("covered statement count overflow for %s", spec.name)
+				}
+				coverage.covered += block.statements
+			}
+			result[spec.name] = coverage
+		}
+	}
+	return result, nil
+}
+
+func validateSpecs(specs []packageSpec) error {
+	seenNames, seenDirs := map[string]struct{}{}, map[string]struct{}{}
+	for _, spec := range specs {
+		if !validPackageName(spec.name) || strings.TrimSpace(spec.dir) == "" {
+			return fmt.Errorf("invalid package specification %q", spec.name)
+		}
+		if _, ok := seenNames[spec.name]; ok {
+			return fmt.Errorf("duplicate package specification %q", spec.name)
+		}
+		dir := canonicalPath(spec.dir)
+		if _, ok := seenDirs[dir]; ok {
+			return fmt.Errorf("duplicate package directory %q", spec.dir)
+		}
+		seenNames[spec.name], seenDirs[dir] = struct{}{}, struct{}{}
+	}
+	return nil
+}
+
+func parseProfile(filename string, specs []packageSpec) (parsedProfile, error) {
+	file, err := os.Open(filename)
+	if err != nil {
+		return parsedProfile{}, fmt.Errorf("open profile: %w", err)
 	}
 	defer file.Close()
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 4096), maxCoverageLine)
 	mode, err := readMode(scanner)
 	if err != nil {
-		return nil, err
-	}
-	result := make(map[string]packageCoverage, len(specs))
-	for _, spec := range specs {
-		result[spec.name] = packageCoverage{}
+		return parsedProfile{}, err
 	}
 	blocks := make(map[string]coverageBlock)
 	for scanner.Scan() {
@@ -114,74 +192,63 @@ func measure(profile string, specs []packageSpec) (map[string]packageCoverage, e
 			continue
 		}
 		if strings.HasPrefix(line, "mode:") {
-			return nil, errors.New("coverage header must appear exactly once at the beginning")
+			return parsedProfile{}, errors.New("coverage header must appear exactly once at the beginning")
 		}
 		block, err := parseBlock(line, mode)
 		if err != nil {
-			return nil, err
+			return parsedProfile{}, err
 		}
-		owner, err := owningPackage(block.file, specs)
+		owner, identity, ok, err := owningSource(block.file, specs)
 		if err != nil {
-			return nil, err
+			return parsedProfile{}, err
 		}
-		if owner == "" {
+		if !ok {
 			continue
 		}
+		block.identity = identity
 		key := blockKey(block)
 		if previous, exists := blocks[key]; exists {
 			if previous.statements != block.statements {
-				return nil, fmt.Errorf("conflicting duplicate coverage block %q", key)
+				return parsedProfile{}, fmt.Errorf("conflicting duplicate coverage block %q", key)
 			}
 			if mode == "set" {
 				if block.executions > previous.executions {
 					previous.executions = block.executions
 				}
 			} else if ^uint64(0)-previous.executions < block.executions {
-				return nil, fmt.Errorf("coverage execution count overflow for %q", key)
+				return parsedProfile{}, fmt.Errorf("coverage execution count overflow for %q", key)
 			} else {
 				previous.executions += block.executions
 			}
 			blocks[key] = previous
 			continue
 		}
-		for existingKey, existing := range blocks {
-			if existing.file == block.file && rangesOverlap(existing, block) {
-				return nil, fmt.Errorf("overlapping coverage blocks %q and %q", existingKey, key)
-			}
-		}
+		block.identity = owner + "/" + path.Base(identity)
 		blocks[key] = block
-		coverage := result[owner]
-		if ^uint64(0)-coverage.statements < block.statements {
-			return nil, fmt.Errorf("coverage statement count overflow for %q", owner)
-		}
-		coverage.statements += block.statements
-		if block.executions > 0 {
-			if ^uint64(0)-coverage.covered < block.statements {
-				return nil, fmt.Errorf("covered statement count overflow for %q", owner)
-			}
-			coverage.covered += block.statements
-		}
-		result[owner] = coverage
 	}
 	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("read coverage profile: %w", err)
+		return parsedProfile{}, fmt.Errorf("read profile: %w", err)
 	}
 	if len(blocks) == 0 {
-		return result, errors.New("coverage profile contains no coverage blocks")
+		return parsedProfile{}, errors.New("coverage profile contains no coverage blocks")
 	}
-	return result, nil
+	return parsedProfile{mode: mode, blocks: blocks}, nil
 }
 
-func validateSpecs(specs []packageSpec) error {
-	seen := make(map[string]struct{}, len(specs))
-	for _, spec := range specs {
-		if !validPackageName(spec.name) || strings.TrimSpace(spec.dir) == "" {
-			return fmt.Errorf("invalid package specification %q", spec.name)
+func validateInventory(candidate, expected map[string]coverageBlock) error {
+	for key, want := range expected {
+		got, ok := candidate[key]
+		if !ok {
+			return fmt.Errorf("coverage inventory block is missing from candidate: %s", key)
 		}
-		if _, exists := seen[spec.name]; exists {
-			return fmt.Errorf("duplicate package specification %q", spec.name)
+		if got.statements != want.statements {
+			return fmt.Errorf("coverage inventory statement count mismatch: %s", key)
 		}
-		seen[spec.name] = struct{}{}
+	}
+	for key := range candidate {
+		if _, ok := expected[key]; !ok {
+			return fmt.Errorf("candidate contains unexpected coverage block: %s", key)
+		}
 	}
 	return nil
 }
@@ -235,8 +302,6 @@ func parseBlock(line, mode string) (coverageBlock, error) {
 	return coverageBlock{file: fileName, startLine: start.line, startColumn: start.column, endLine: end.line, endColumn: end.column, statements: statements, executions: executions}, nil
 }
 
-type sourcePosition struct{ line, column int }
-
 func parseRange(value string) (sourcePosition, sourcePosition, error) {
 	parts := strings.Split(value, ",")
 	if len(parts) != 2 {
@@ -276,20 +341,25 @@ func canonicalPath(value string) string {
 	return strings.TrimPrefix(path.Clean(strings.ReplaceAll(value, "\\", "/")), "./")
 }
 
-func owningPackage(file string, specs []packageSpec) (string, error) {
-	matches := make([]string, 0, 1)
+func owningSource(file string, specs []packageSpec) (owner, identity string, ok bool, err error) {
 	for _, spec := range specs {
 		if sourceBelongsToPackage(file, spec) {
-			matches = append(matches, spec.name)
+			if ok {
+				return "", "", false, fmt.Errorf("ambiguous package ownership for source %q", file)
+			}
+			return spec.name, spec.name + "/" + path.Base(canonicalPath(file)), true, nil
 		}
 	}
-	if len(matches) > 1 {
-		return "", fmt.Errorf("ambiguous package ownership for source %q", file)
+	return "", "", false, nil
+}
+
+func blockOwner(identity string, specs []packageSpec) (string, bool) {
+	for _, spec := range specs {
+		if strings.HasPrefix(identity, spec.name+"/") {
+			return spec.name, true
+		}
 	}
-	if len(matches) == 1 {
-		return matches[0], nil
-	}
-	return "", nil
+	return "", false
 }
 
 func sourceBelongsToPackage(file string, spec packageSpec) bool {
@@ -304,10 +374,25 @@ func sourceBelongsToPackage(file string, spec packageSpec) bool {
 }
 
 func blockKey(block coverageBlock) string {
-	return fmt.Sprintf("%s:%d.%d,%d.%d", block.file, block.startLine, block.startColumn, block.endLine, block.endColumn)
+	return fmt.Sprintf("%s:%d.%d,%d.%d", block.identity, block.startLine, block.startColumn, block.endLine, block.endColumn)
+}
+func blockLess(a, b coverageBlock) bool {
+	if a.identity != b.identity {
+		return a.identity < b.identity
+	}
+	if a.startLine != b.startLine {
+		return a.startLine < b.startLine
+	}
+	if a.startColumn != b.startColumn {
+		return a.startColumn < b.startColumn
+	}
+	if a.endLine != b.endLine {
+		return a.endLine < b.endLine
+	}
+	return a.endColumn < b.endColumn
 }
 func rangesOverlap(a, b coverageBlock) bool {
-	if a.file != b.file || blockKey(a) == blockKey(b) {
+	if a.identity != b.identity || blockKey(a) == blockKey(b) {
 		return false
 	}
 	return positionLess(a.startLine, a.startColumn, b.endLine, b.endColumn) && positionLess(b.startLine, b.startColumn, a.endLine, a.endColumn)

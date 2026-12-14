@@ -30,7 +30,11 @@ func TestReadinessAndShutdown(t *testing.T) {
 
 func TestShutdownForcesCloseAfterDeadline(t *testing.T) {
 	release := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	started := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		close(started)
+		<-release
+	}))
 	done := make(chan error, 1)
 	go func() {
 		resp, err := http.Get(srv.URL + "/")
@@ -39,7 +43,11 @@ func TestShutdownForcesCloseAfterDeadline(t *testing.T) {
 		}
 		done <- err
 	}()
-	time.Sleep(20 * time.Millisecond)
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("request did not reach the blocking handler")
+	}
 	err := Shutdown(context.Background(), srv.Config, 10*time.Millisecond)
 	if err == nil {
 		t.Fatal("expected shutdown deadline error")

@@ -38,8 +38,8 @@ coverage:
 	cd $(MODULE_DIR) && go test -coverprofile coverage.out ./... && go tool cover -func coverage.out
 
 coverage-gate:
-	cd $(MODULE_DIR) && go test -coverprofile database-coverage.out ./database/postgres ./internal/cloud/database ./internal/local/database ./internal/shared/database
-	./scripts/coverage-gate.sh database-coverage.out \
+	cd $(MODULE_DIR) && rm -f database-coverage.out database-inventory.out && go test -run '^$$' -coverprofile database-inventory.out ./database/postgres ./internal/cloud/database ./internal/local/database ./internal/shared/database && go test -count=1 -coverprofile database-coverage.out ./database/postgres ./internal/cloud/database ./internal/local/database ./internal/shared/database
+	./scripts/coverage-gate.sh database-coverage.out database-inventory.out \
 		example.invalid/api-testing-platform/backend/database/postgres=database/postgres \
 		example.invalid/api-testing-platform/backend/internal/cloud/database=internal/cloud/database \
 		example.invalid/api-testing-platform/backend/internal/local/database=internal/local/database \

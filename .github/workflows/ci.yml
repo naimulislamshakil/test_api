@@ -48,7 +48,10 @@ jobs:
         if: always()
         shell: bash
         run: |
-          ./scripts/coverage-gate.sh database-coverage.out \
+          rm -f database-coverage.out database-inventory.out
+          go -C backend test -run '^$' -coverprofile database-inventory.out ./database/postgres ./internal/cloud/database ./internal/local/database ./internal/shared/database
+          go -C backend test -count=1 -coverprofile database-coverage.out ./database/postgres ./internal/cloud/database ./internal/local/database ./internal/shared/database
+          ./scripts/coverage-gate.sh database-coverage.out database-inventory.out \
             example.invalid/api-testing-platform/backend/database/postgres=database/postgres \
             example.invalid/api-testing-platform/backend/internal/cloud/database=internal/cloud/database \
             example.invalid/api-testing-platform/backend/internal/local/database=internal/local/database \
@@ -146,7 +149,11 @@ jobs:
         env:
           CGO_ENABLED: '1'
         shell: bash
-        run: ./scripts/coverage-gate.sh sqlcipher-coverage.out example.invalid/api-testing-platform/backend/internal/local/database=internal/local/database
+        run: |
+          rm -f sqlcipher-coverage.out sqlcipher-inventory.out
+          go -C backend test -run '^$' -tags sqlcipher -coverprofile sqlcipher-inventory.out ./internal/local/database
+          go -C backend test -count=1 -tags sqlcipher -coverprofile sqlcipher-coverage.out ./internal/local/database
+          ./scripts/coverage-gate.sh sqlcipher-coverage.out sqlcipher-inventory.out example.invalid/api-testing-platform/backend/internal/local/database=internal/local/database
       - name: SQLCipher-enabled local build
         if: always()
         env:
