@@ -4,10 +4,10 @@ OUT_DIR := out
 MODULE_DIR := backend
 BIN_EXT := $(shell go env GOEXE)
 
-.PHONY: help fmt fmt-check vet test test-race build build-local build-cloud build-cli check clean
+.PHONY: help fmt fmt-check vet test test-race coverage build build-local build-cloud build-cli sqlc-generate db-up db-down check clean
 
 help:
-	@echo "Available: help fmt fmt-check vet test test-race build build-local build-cloud build-cli check clean"
+	@echo "Available: help fmt fmt-check vet test test-race coverage build build-local build-cloud build-cli sqlc-generate db-up db-down check clean"
 
 fmt:
 	go -C $(MODULE_DIR) fmt ./...
@@ -23,6 +23,18 @@ test:
 
 test-race:
 	cd $(MODULE_DIR) && go test -race ./...
+
+coverage:
+	cd $(MODULE_DIR) && go test -coverprofile coverage.out ./... && go tool cover -func coverage.out
+
+sqlc-generate:
+	cd $(MODULE_DIR) && go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 generate
+
+db-up:
+	docker compose -f infrastructure/docker/compose.yaml up -d postgres
+
+db-down:
+	docker compose -f infrastructure/docker/compose.yaml down
 
 build: build-local build-cloud build-cli
 

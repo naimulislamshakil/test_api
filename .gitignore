@@ -15,6 +15,13 @@ coverage.html
 *.db
 *.db-shm
 *.db-wal
+*.sqlite
+*.sqlite3
+*.s3db
+*.wal
+*.shm
+database-data/
+postgres-data/
 
 # OS/editor
 .DS_Store

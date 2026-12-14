@@ -1,0 +1,1 @@
+-- sqlc schema input. No business tables are defined in Phase 1.3.

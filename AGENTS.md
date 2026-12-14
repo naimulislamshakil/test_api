@@ -20,7 +20,7 @@
 - Write automated tests for implemented functionality.
 - Update implementation status after each phase.
 - Never claim a feature is implemented when it is only documented or scaffolded.
-- Never push, deploy, or publish without authorization.
+- Never push, deploy, or publish without authorization; implementation-phase approval authorizes commit and push only to the dedicated feature branch.
 - Use a dedicated feature branch for every implementation phase or sub-phase.
 - Run mandatory local verification before committing; do not rely on CI alone.
 - Commit and push completed implementation work to its feature branch when authorized.
@@ -28,7 +28,10 @@
 - Never merge automatically into `develop`, `main`, or another protected branch.
 - Never deploy automatically.
 - Obtain explicit user approval before beginning the next phase.
+- Every sub-phase uses its own dedicated feature branch; do not reuse a completed phase branch.
+- GitHub Actions must remain `workflow_dispatch`-only and must be run manually only with explicit user approval.
+- No automatic merge or deployment is permitted.
 
 ## Current phase
 
-Phase 1.2 establishes typed configuration, Gin/net/http runtime foundations, REST contracts, middleware, observability, local process-session security, health/readiness, bootstrap, and lifecycle behavior. Databases, cloud user authentication, UI, testing engines, tools, AI, synchronization, and deployment remain out of scope.
+Phase 1.3 establishes database and migration foundations only. Stop and obtain explicit user approval before beginning Phase 1.4.

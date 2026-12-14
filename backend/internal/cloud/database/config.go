@@ -1,0 +1,82 @@
+package database
+
+import (
+	"fmt"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type Config struct {
+	Enabled           bool
+	URL               string
+	Environment       string
+	MinConns          int32
+	MaxConns          int32
+	MaxConnLifetime   time.Duration
+	MaxConnIdleTime   time.Duration
+	HealthCheckPeriod time.Duration
+}
+
+func LoadConfig(getenv func(string) string) (Config, error) {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	c := Config{
+		Environment:       strings.ToLower(value(getenv, "APP_ENV", "development")),
+		MinConns:          1,
+		MaxConns:          4,
+		MaxConnLifetime:   time.Hour,
+		MaxConnIdleTime:   30 * time.Minute,
+		HealthCheckPeriod: 30 * time.Second,
+	}
+	c.URL = strings.TrimSpace(getenv("CLOUD_DATABASE_URL"))
+	raw := strings.TrimSpace(getenv("CLOUD_DATABASE_ENABLED"))
+	if raw == "" {
+		c.Enabled = c.URL != ""
+	} else {
+		v, err := strconv.ParseBool(raw)
+		if err != nil {
+			return Config{}, fmt.Errorf("CLOUD_DATABASE_ENABLED must be a boolean")
+		}
+		c.Enabled = v
+	}
+	if err := c.Validate(); err != nil {
+		return Config{}, err
+	}
+	return c, nil
+}
+
+func value(getenv func(string) string, key, fallback string) string {
+	if v := strings.TrimSpace(getenv(key)); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func (c Config) Validate() error {
+	if c.Environment == "production" && !c.Enabled {
+		return fmt.Errorf("cloud database is required in production")
+	}
+	if c.Enabled {
+		if c.URL == "" {
+			return fmt.Errorf("cloud database URL is required when enabled")
+		}
+		parsed, err := url.Parse(c.URL)
+		if err != nil || (parsed.Scheme != "postgres" && parsed.Scheme != "postgresql") || parsed.Host == "" {
+			return fmt.Errorf("cloud database URL must use PostgreSQL")
+		}
+		if c.Environment == "production" && parsed.Query().Get("sslmode") != "verify-full" {
+			return fmt.Errorf("production cloud database requires sslmode=verify-full")
+		}
+	}
+	if c.MinConns < 0 || c.MaxConns < 1 || c.MinConns > c.MaxConns {
+		return fmt.Errorf("cloud database pool limits are invalid")
+	}
+	if c.MaxConnLifetime <= 0 || c.MaxConnIdleTime <= 0 || c.HealthCheckPeriod <= 0 {
+		return fmt.Errorf("cloud database pool durations are invalid")
+	}
+	return nil
+}
