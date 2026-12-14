@@ -46,3 +46,40 @@ func TestPrepareDatabasePathRejectsParentSymlink(t *testing.T) {
 		t.Fatal("expected parent symlink to be rejected")
 	}
 }
+
+func TestValidateDatabaseSidecarsRejectsUnsafeEntries(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "local.sqlite3")
+	if err := os.WriteFile(path+"-wal", []byte("sidecar"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateDatabaseSidecars(path); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, ".local.sqlite3.migrate.lock")
+	if err := os.Symlink(path, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if err := ValidateDatabaseSidecars(path); err == nil {
+		t.Fatal("expected migration lock symlink rejection")
+	}
+}
+
+func TestValidatePrivateFileRequiresOwnerOnlyPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix mode bits do not establish Windows ACL security")
+	}
+	path := filepath.Join(t.TempDir(), "local.sqlite3")
+	if err := os.WriteFile(path, []byte("database"), 0640); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidatePrivateFile(path); err == nil {
+		t.Fatal("expected unsafe permission rejection")
+	}
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidatePrivateFile(path); err != nil {
+		t.Fatal(err)
+	}
+}

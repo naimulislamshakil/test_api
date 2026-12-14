@@ -11,6 +11,10 @@ psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
 CREATE ROLE api_migrator LOGIN PASSWORD :'migration_password' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
 CREATE ROLE api_runtime LOGIN PASSWORD :'runtime_password' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
 CREATE SCHEMA app AUTHORIZATION api_migrator;
+CREATE TABLE app.schema_migrations (version BIGINT NOT NULL, dirty BOOLEAN NOT NULL);
+REVOKE ALL ON TABLE app.schema_migrations FROM PUBLIC;
+GRANT ALL ON TABLE app.schema_migrations TO api_migrator;
+GRANT SELECT ON TABLE app.schema_migrations TO api_runtime;
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
 REVOKE ALL ON DATABASE :"db_name" FROM PUBLIC;
 GRANT CONNECT ON DATABASE :"db_name" TO api_migrator, api_runtime;

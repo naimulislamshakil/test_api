@@ -34,10 +34,17 @@ jobs:
         run: go -C backend test -race ./...
       - name: Coverage
         run: go -C backend test -coverprofile=coverage.out ./...
+      - name: Database package coverage report
+        run: go -C backend test -coverprofile=database-coverage.out ./database/postgres ./internal/cloud/database ./internal/local/database ./internal/shared/database && go -C backend tool cover -func=database-coverage.out
       - name: Module verification
         run: go -C backend mod verify
       - name: sqlc consistency
         run: go -C backend run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 generate && git diff --exit-code -- backend/internal/cloud/database/generated backend/internal/local/database/generated
+      - name: Architecture boundaries
+        shell: bash
+        run: |
+          ! grep -R -n --include='*.go' 'internal/local' backend/internal/cloud backend/database/postgres
+          ! grep -R -n --include='*.go' 'internal/cloud' backend/internal/local backend/database/sqlite
       - name: Untagged local build is fail-closed
         run: go -C backend build ./cmd/local
       - name: Build local
@@ -92,6 +99,14 @@ jobs:
         env:
           CGO_ENABLED: '1'
         run: go -C backend test -tags sqlcipher -count=1 ./internal/local/database
+      - name: SQLCipher tagged race tests
+        env:
+          CGO_ENABLED: '1'
+        run: go -C backend test -race -tags sqlcipher ./...
+      - name: SQLCipher tagged coverage
+        env:
+          CGO_ENABLED: '1'
+        run: go -C backend test -tags sqlcipher -coverprofile=sqlcipher-coverage.out ./internal/local/database && go -C backend tool cover -func=sqlcipher-coverage.out
       - name: SQLCipher-enabled local build
         if: always()
         env:
@@ -112,16 +127,27 @@ jobs:
           go-version: '1.27.x'
           cache-dependency-path: backend/go.sum
           cache: true
+      - name: Set up native scanner prerequisites
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y gcc libssl-dev pkg-config
       - name: Dependency integrity
         run: go -C backend mod verify
       - name: Vulnerability scan
         run: cd backend && go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+      - name: Tagged vulnerability scan
+        run: cd backend && CGO_ENABLED=1 go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -tags sqlcipher ./...
       - name: Secret scan
         if: always()
-        run: '! git grep -n -E "AKIA[0-9A-Z]{16}|-----BEGIN (RSA|OPENSSH|EC|PRIVATE) KEY-----|ghp_[A-Za-z0-9]{20,}" -- . ":!backend/go.sum"'
+        shell: bash
+        run: |
+          set +e
+          git grep -n -E 'AKIA[0-9A-Z]{16}|-----BEGIN (RSA|OPENSSH|EC|PRIVATE) KEY-----|ghp_[A-Za-z0-9]{20,}' -- . ':!backend/go.sum'
+          status=$?
+          set -e
+          if [ "$status" -gt 1 ]; then exit "$status"; fi
+          if [ "$status" -eq 0 ]; then exit 1; fi
       - name: Docker Compose validation
         if: always()
         run: docker compose -f infrastructure/docker/compose.yaml config --quiet
       - name: Makefile validation
         if: always()
-        run: make help
+        run: make fmt-check vet test coverage build

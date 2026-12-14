@@ -5,14 +5,13 @@ package database
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"time"
 
 	"example.invalid/api-testing-platform/backend/database/sqlite"
+	shared "example.invalid/api-testing-platform/backend/internal/shared/database"
 	"github.com/gofrs/flock"
 	"github.com/golang-migrate/migrate/v4"
 	"github.com/golang-migrate/migrate/v4/database"
@@ -28,11 +27,11 @@ func RunMigrations(ctx context.Context, db *sql.DB, up bool) error {
 		return fmt.Errorf("SQLCipher database is required")
 	}
 	if err := db.PingContext(ctx); err != nil {
-		return fmt.Errorf("SQLCipher migration connection: %w", err)
+		return fmt.Errorf("SQLCipher migration connection failed")
 	}
 	source, err := iofs.New(sqlite.MigrationFS, "migrations")
 	if err != nil {
-		return fmt.Errorf("SQLCipher migration source: %w", err)
+		return fmt.Errorf("SQLCipher migration source unavailable")
 	}
 	driver, err := newMigrationDriver(ctx, db)
 	if err != nil {
@@ -40,7 +39,7 @@ func RunMigrations(ctx context.Context, db *sql.DB, up bool) error {
 	}
 	m, err := migrate.NewWithInstance("iofs", source, "sqlcipher", driver)
 	if err != nil {
-		return fmt.Errorf("SQLCipher migrator: %w", err)
+		return fmt.Errorf("SQLCipher migrator unavailable")
 	}
 	defer func() { _, _ = m.Close() }()
 	if up {
@@ -50,7 +49,7 @@ func RunMigrations(ctx context.Context, db *sql.DB, up bool) error {
 		err = m.Steps(-1)
 	}
 	if err != nil && err != migrate.ErrNoChange {
-		return fmt.Errorf("SQLCipher migration: %w", err)
+		return fmt.Errorf("SQLCipher migration failed")
 	}
 	return nil
 }
@@ -66,13 +65,25 @@ func newMigrationDriver(ctx context.Context, db *sql.DB) (database.Driver, error
 	if err := db.QueryRow(`SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&dbPath); err != nil || dbPath == "" {
 		return nil, fmt.Errorf("SQLCipher migrations require a file-backed database")
 	}
-	lockPath := filepath.Join(filepath.Dir(dbPath), "."+filepath.Base(dbPath)+".migrate.lock")
+	lockPath := shared.MigrationLockPath(dbPath)
 	if info, err := os.Lstat(lockPath); err == nil && (info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular()) {
 		return nil, fmt.Errorf("SQLCipher migration lock has an unsafe file type")
 	}
 	d := &migrationDriver{db: db, lock: flock.New(lockPath), ctx: ctx}
-	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER NOT NULL, dirty BOOLEAN NOT NULL)`); err != nil {
-		return nil, fmt.Errorf("SQLCipher migration metadata: %w", err)
+	locked, err := d.lock.TryLockContext(ctx, time.Second)
+	if err != nil || !locked {
+		return nil, database.ErrLocked
+	}
+	if err := os.Chmod(lockPath, 0600); err != nil {
+		_ = d.lock.Unlock()
+		return nil, fmt.Errorf("SQLCipher migration lock permissions cannot be enforced")
+	}
+	if _, err := db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER NOT NULL, dirty BOOLEAN NOT NULL)`); err != nil {
+		_ = d.lock.Unlock()
+		return nil, fmt.Errorf("SQLCipher migration metadata unavailable")
+	}
+	if err := d.lock.Unlock(); err != nil {
+		return nil, database.ErrNotLocked
 	}
 	return d, nil
 }
@@ -107,41 +118,61 @@ func (d *migrationDriver) Run(r io.Reader) error {
 	if err != nil {
 		return err
 	}
-	tx, err := d.db.Begin()
+	tx, err := d.db.BeginTx(d.ctx, nil)
 	if err != nil {
-		return err
+		return fmt.Errorf("SQLCipher migration transaction unavailable")
 	}
 	if _, err = tx.Exec(string(query)); err != nil {
 		_ = tx.Rollback()
-		return err
+		return fmt.Errorf("SQLCipher migration statement failed")
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("SQLCipher migration commit failed")
+	}
+	return nil
 }
 func (d *migrationDriver) SetVersion(version int, dirty bool) error {
-	tx, err := d.db.Begin()
+	tx, err := d.db.BeginTx(d.ctx, nil)
 	if err != nil {
-		return err
+		return fmt.Errorf("SQLCipher migration metadata transaction unavailable")
 	}
 	if _, err = tx.Exec(`DELETE FROM schema_migrations`); err != nil {
 		_ = tx.Rollback()
-		return err
+		return fmt.Errorf("SQLCipher migration metadata update failed")
 	}
 	if version >= 0 || dirty {
 		if _, err = tx.Exec(`INSERT INTO schema_migrations(version, dirty) VALUES (?, ?)`, version, dirty); err != nil {
 			_ = tx.Rollback()
-			return err
+			return fmt.Errorf("SQLCipher migration metadata insert failed")
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("SQLCipher migration metadata commit failed")
+	}
+	return nil
 }
 func (d *migrationDriver) Version() (int, bool, error) {
 	var version int
 	var dirty bool
-	err := d.db.QueryRow(`SELECT version, dirty FROM schema_migrations LIMIT 1`).Scan(&version, &dirty)
-	if errors.Is(err, sql.ErrNoRows) {
+	rows, err := d.db.QueryContext(d.ctx, `SELECT version, dirty FROM schema_migrations`)
+	if err != nil {
+		return database.NilVersion, false, fmt.Errorf("SQLCipher migration version unavailable")
+	}
+	defer rows.Close()
+	count := 0
+	if rows.Next() {
+		if err := rows.Scan(&version, &dirty); err != nil {
+			return database.NilVersion, false, fmt.Errorf("SQLCipher migration metadata invalid")
+		}
+		count++
+	}
+	if rows.Next() || rows.Err() != nil || count > 1 || version < 0 {
+		return database.NilVersion, false, fmt.Errorf("SQLCipher migration metadata invalid")
+	}
+	if count == 0 {
 		return database.NilVersion, false, nil
 	}
-	return version, dirty, err
+	return version, dirty, nil
 }
 func (d *migrationDriver) Drop() error {
 	return fmt.Errorf("destructive SQLCipher drop is not exposed")

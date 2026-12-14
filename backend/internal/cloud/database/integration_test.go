@@ -57,11 +57,26 @@ func TestPostgresIntegration(t *testing.T) {
 	if err := runtimePool.QueryRow(ctx, "SELECT version, dirty FROM schema_migrations LIMIT 1").Scan(&version, &dirty); err != nil || dirty {
 		t.Fatalf("runtime migration status inspection failed: version=%d dirty=%v err=%v", version, dirty, err)
 	}
+	var superuser, createRole, createDB, bypassRLS bool
+	if err := runtimePool.QueryRow(ctx, `SELECT rolsuper, rolcreaterole, rolcreatedb, rolbypassrls FROM pg_roles WHERE rolname = current_user`).Scan(&superuser, &createRole, &createDB, &bypassRLS); err != nil {
+		t.Fatal("runtime role attributes could not be inspected")
+	}
+	if superuser || createRole || createDB || bypassRLS {
+		t.Fatalf("runtime role has excessive attributes: superuser=%v createrole=%v createdb=%v bypassrls=%v", superuser, createRole, createDB, bypassRLS)
+	}
+	var canCreate bool
+	if err := runtimePool.QueryRow(ctx, "SELECT has_schema_privilege(current_user, 'app', 'CREATE')").Scan(&canCreate); err != nil || canCreate {
+		t.Fatal("runtime role can create objects in app schema")
+	}
 	for _, statement := range []string{
 		"INSERT INTO schema_migrations(version, dirty) VALUES (999, false)",
 		"UPDATE schema_migrations SET dirty = true",
 		"DELETE FROM schema_migrations",
 		"TRUNCATE schema_migrations",
+		"ALTER TABLE schema_migrations ADD COLUMN forbidden text",
+		"DROP TABLE schema_migrations",
+		"CREATE ROLE forbidden LOGIN",
+		"GRANT ALL ON schema_migrations TO current_user",
 	} {
 		if _, err := runtimePool.Exec(ctx, statement); err == nil {
 			t.Fatalf("runtime identity unexpectedly executed %q", statement)

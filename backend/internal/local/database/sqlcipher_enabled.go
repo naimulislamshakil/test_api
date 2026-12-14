@@ -36,7 +36,7 @@ func Open(ctx context.Context, cfg Config, provider shared.KeyProvider) (*sql.DB
 		return nil, shared.ErrKeyInvalid
 	}
 	if cfg.Root == "" {
-		cfg.Root = filepath.Dir(cfg.Path)
+		return nil, fmt.Errorf("database root is required")
 	}
 	path, err := shared.PrepareDatabasePathWithin(cfg.Root, cfg.Path)
 	if err != nil {
@@ -45,11 +45,15 @@ func Open(ctx context.Context, cfg Config, provider shared.KeyProvider) (*sql.DB
 	if err := shared.ValidateDatabaseSidecars(path); err != nil {
 		return nil, err
 	}
-	if _, statErr := os.Stat(path); statErr == nil {
+	created, statErr := prepareDatabaseFile(path)
+	if statErr == nil && !created {
+		if err := shared.ValidatePrivateFile(path); err != nil {
+			return nil, err
+		}
 		if err := VerifyEncryptedFile(path); err != nil {
 			return nil, err
 		}
-	} else if !errors.Is(statErr, os.ErrNotExist) {
+	} else if statErr != nil {
 		return nil, fmt.Errorf("database file cannot be inspected")
 	}
 	dsn := buildSQLCipherDSN(path, key, cfg.BusyTimeout)
@@ -57,6 +61,15 @@ func Open(ctx context.Context, cfg Config, provider shared.KeyProvider) (*sql.DB
 	if err != nil {
 		return nil, fmt.Errorf("SQLCipher open failed")
 	}
+	initialized := false
+	defer func() {
+		if !initialized {
+			_ = db.Close()
+			if created {
+				_ = os.Remove(path)
+			}
+		}
+	}()
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	db.SetConnMaxLifetime(0)
@@ -87,11 +100,34 @@ func Open(ctx context.Context, cfg Config, provider shared.KeyProvider) (*sql.DB
 		db.Close()
 		return nil, fmt.Errorf("SQLCipher WAL mode unavailable")
 	}
-	if err := os.Chmod(path, 0600); err != nil && !errors.Is(err, os.ErrPermission) {
+	if err := os.Chmod(path, 0600); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("database permissions: %w", err)
+		return nil, fmt.Errorf("database permissions cannot be enforced")
 	}
+	if err := shared.ValidatePrivateFile(path); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := shared.EnforceDatabaseSidecarPermissions(path); err != nil {
+		db.Close()
+		return nil, err
+	}
+	initialized = true
 	return db, nil
+}
+
+func prepareDatabaseFile(path string) (bool, error) {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err == nil {
+		if closeErr := file.Close(); closeErr != nil {
+			return true, fmt.Errorf("database file cannot be initialized")
+		}
+		return true, nil
+	}
+	if errors.Is(err, os.ErrExist) {
+		return false, nil
+	}
+	return false, err
 }
 
 func verifyCipherCapabilities(ctx context.Context, db *sql.DB) error {

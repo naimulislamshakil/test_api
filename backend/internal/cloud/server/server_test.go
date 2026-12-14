@@ -1,12 +1,25 @@
 package server
 
 import (
+	"context"
 	cloudconfig "example.invalid/api-testing-platform/backend/internal/cloud/config"
 	sharedconfig "example.invalid/api-testing-platform/backend/internal/shared/config"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 )
+
+func TestCloudDatabaseReadinessStartsFalse(t *testing.T) {
+	common, _ := sharedconfig.LoadShared(func(string) string { return "" })
+	app, err := NewWithReadiness(cloudconfig.Config{Shared: common, Host: "127.0.0.1", Port: 18082}, nil, func(context.Context) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Listener.Close()
+	if app.Readiness.Ready() {
+		t.Fatal("database-dependent app started ready before its first check")
+	}
+}
 
 func TestCloudHealthIsPublicAndSafe(t *testing.T) {
 	common, _ := sharedconfig.LoadShared(func(string) string { return "" })

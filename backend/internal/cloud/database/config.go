@@ -38,6 +38,36 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		StartupTimeout:            10 * time.Second,
 		TransactionCleanupTimeout: 5 * time.Second,
 	}
+	if raw := strings.TrimSpace(getenv("CLOUD_DATABASE_MIN_CONNS")); raw != "" {
+		value, err := strconv.ParseInt(raw, 10, 32)
+		if err != nil {
+			return Config{}, fmt.Errorf("CLOUD_DATABASE_MIN_CONNS must be an integer")
+		}
+		c.MinConns = int32(value)
+	}
+	if raw := strings.TrimSpace(getenv("CLOUD_DATABASE_MAX_CONNS")); raw != "" {
+		value, err := strconv.ParseInt(raw, 10, 32)
+		if err != nil {
+			return Config{}, fmt.Errorf("CLOUD_DATABASE_MAX_CONNS must be an integer")
+		}
+		c.MaxConns = int32(value)
+	}
+	for _, item := range []struct {
+		key string
+		dst *time.Duration
+	}{
+		{"CLOUD_DATABASE_MAX_CONN_LIFETIME", &c.MaxConnLifetime},
+		{"CLOUD_DATABASE_MAX_CONN_IDLE_TIME", &c.MaxConnIdleTime},
+		{"CLOUD_DATABASE_HEALTH_CHECK_PERIOD", &c.HealthCheckPeriod},
+	} {
+		if raw := strings.TrimSpace(getenv(item.key)); raw != "" {
+			value, err := time.ParseDuration(raw)
+			if err != nil {
+				return Config{}, fmt.Errorf("%s must be a duration", item.key)
+			}
+			*item.dst = value
+		}
+	}
 	c.URL = strings.TrimSpace(getenv("CLOUD_DATABASE_URL"))
 	raw := strings.TrimSpace(getenv("CLOUD_DATABASE_ENABLED"))
 	if raw == "" {
@@ -79,6 +109,11 @@ func value(getenv func(string) string, key, fallback string) string {
 }
 
 func (c Config) Validate() error {
+	switch c.Environment {
+	case "development", "test", "staging", "production":
+	default:
+		return fmt.Errorf("APP_ENV is unsupported")
+	}
 	if c.Environment == "production" && !c.Enabled {
 		return fmt.Errorf("cloud database is required in production")
 	}

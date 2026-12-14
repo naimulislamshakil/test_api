@@ -7,6 +7,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	postgresdb "example.invalid/api-testing-platform/backend/database/postgres"
 	cloudconfig "example.invalid/api-testing-platform/backend/internal/cloud/config"
 	clouddb "example.invalid/api-testing-platform/backend/internal/cloud/database"
 	cloudserver "example.invalid/api-testing-platform/backend/internal/cloud/server"
@@ -44,7 +45,7 @@ func main() {
 		if pool == nil {
 			return nil
 		}
-		return clouddb.HealthCheck(ctx, pool)
+		return postgresdb.CheckReadiness(ctx, pool)
 	}
 	app, err := cloudserver.NewWithReadiness(cfg, os.Stderr, readinessCheck)
 	if err != nil {

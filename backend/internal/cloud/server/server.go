@@ -59,7 +59,7 @@ func newApp(cfg cloudconfig.Config, logWriter io.Writer, readinessCheck func(con
 		return nil, fmt.Errorf("disable trusted proxies: %w", err)
 	}
 	readiness := &lifecycle.Readiness{}
-	readiness.SetReady(true)
+	readiness.SetReady(readinessCheck == nil)
 	router.Use(middleware.RequestID(), middleware.SecurityHeaders(), middleware.AccessLog(log), middleware.Recovery(log), middleware.BodyLimit(cfg.Shared.MaxRequestBodyBytes), middleware.ErrorContract())
 	router.NoRoute(func(c *gin.Context) {
 		response.Error(c, apperror.New(apperror.NotFound, "NOT_FOUND", "Resource was not found"))
@@ -87,19 +87,30 @@ func (a *App) Run(ctx context.Context, shutdownTimeout time.Duration) error {
 	done := make(chan error, 1)
 	monitorDone := make(chan struct{})
 	monitorCtx, stopMonitor := context.WithCancel(ctx)
+	if a.readinessCheck != nil && ctx.Err() == nil {
+		checkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		err := a.readinessCheck(checkCtx)
+		cancel()
+		if ctx.Err() == nil {
+			a.Readiness.SetReady(err == nil)
+		}
+	}
 	if a.readinessCheck != nil {
 		go a.monitorReadiness(monitorCtx, monitorDone)
 	} else {
 		close(monitorDone)
 	}
-	defer func() { stopMonitor(); <-monitorDone }()
 	a.log.Info("runtime ready", "address", a.Address())
 	go func() { done <- a.Serve() }()
 	select {
 	case serveErr := <-done:
+		stopMonitor()
+		<-monitorDone
 		a.Readiness.SetReady(false)
 		return serveErr
 	case <-ctx.Done():
+		stopMonitor()
+		<-monitorDone
 		a.Readiness.SetReady(false)
 		a.log.Info("runtime shutting down")
 		shutdownErr := lifecycle.Shutdown(context.Background(), a.HTTP, shutdownTimeout)
@@ -116,12 +127,16 @@ func (a *App) monitorReadiness(ctx context.Context, done chan<- struct{}) {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	check := func() {
+		if ctx.Err() != nil {
+			return
+		}
 		checkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		err := a.readinessCheck(checkCtx)
 		cancel()
-		a.Readiness.SetReady(err == nil)
+		if ctx.Err() == nil {
+			a.Readiness.SetReady(err == nil)
+		}
 	}
-	check()
 	for {
 		select {
 		case <-ctx.Done():

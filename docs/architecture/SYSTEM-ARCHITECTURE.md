@@ -14,3 +14,5 @@ flowchart LR
 ```
 
 Only approved modules may be added in later phases. No Redis, GraphQL, Kubernetes, microservices, or Wails.
+
+Phase 1.3 database boundaries: cloud PostgreSQL uses the embedded migration source and a separate runtime/migrator role model; local persistence is SQLCipher-only behind the `sqlcipher` build tag and an explicit application-owned root. Database startup readiness is schema-aware and does not mutate migration state.

@@ -68,17 +68,20 @@ func WithTransactionConfigured(ctx context.Context, pool *pgxpool.Pool, cfg Conf
 func withTransactionTimeout(ctx context.Context, pool *pgxpool.Pool, cleanupTimeout time.Duration, fn func(pgx.Tx) error) (err error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("database transaction unavailable")
 	}
 	defer func() {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
 		defer cancel()
 		if rollbackErr := tx.Rollback(cleanupCtx); rollbackErr != nil && !errors.Is(rollbackErr, pgx.ErrTxClosed) {
-			err = errors.Join(err, rollbackErr)
+			err = errors.Join(err, fmt.Errorf("database transaction rollback failed"))
 		}
 	}()
 	if err = fn(tx); err != nil {
-		return err
+		return fmt.Errorf("database transaction callback failed")
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("database transaction commit failed")
+	}
+	return nil
 }

@@ -13,3 +13,10 @@ func TestMigrationFunctionsRequirePool(t *testing.T) {
 		t.Fatal("expected nil pool error")
 	}
 }
+
+func TestExpectedMigrationVersionComesFromEmbeddedSource(t *testing.T) {
+	version, err := ExpectedMigrationVersion()
+	if err != nil || version != 1 {
+		t.Fatalf("version=%d err=%v", version, err)
+	}
+}
