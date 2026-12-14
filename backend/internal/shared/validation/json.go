@@ -16,6 +16,9 @@ func DecodeJSON(r *http.Request, dst any, limit int64) error {
 	dec := json.NewDecoder(io.LimitReader(r.Body, limit+1))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
+		if _, ok := err.(*http.MaxBytesError); ok {
+			return apperror.New(apperror.PayloadTooLarge, "PAYLOAD_TOO_LARGE", "Request body is too large")
+		}
 		if errors.Is(err, io.EOF) {
 			return apperror.New(apperror.InvalidRequest, "INVALID_JSON", "Request body must contain valid JSON")
 		}

@@ -65,6 +65,25 @@ func TestLocalLoopbackListenerServesAuthenticatedRequest(t *testing.T) {
 	}
 }
 
+func TestLocalRunReturnsUnexpectedServeFailure(t *testing.T) {
+	app, err := New(testConfig(), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	err = app.Run(ctx, time.Second)
+	if err == nil {
+		t.Fatal("expected serve failure")
+	}
+	if app.Readiness.Ready() {
+		t.Fatal("failed runtime remained ready")
+	}
+}
+
 func TestLocalShutdownTransitionsReadiness(t *testing.T) {
 	app, err := New(testConfig(), &bytes.Buffer{})
 	if err != nil {

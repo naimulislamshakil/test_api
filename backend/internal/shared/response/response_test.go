@@ -52,3 +52,28 @@ func TestNoContentHasNoBody(t *testing.T) {
 		t.Fatalf("expected empty 204, got %d %q", rec.Code, rec.Body.String())
 	}
 }
+
+func TestProblemStatusMediaTypeAcrossCategories(t *testing.T) {
+	cases := []struct {
+		name   string
+		kind   apperror.Kind
+		status int
+	}{{"400", apperror.InvalidRequest, 400}, {"401", apperror.Unauthorized, 401}, {"403", apperror.Forbidden, 403}, {"404", apperror.NotFound, 404}, {"405", apperror.MethodNotAllowed, 405}, {"413", apperror.PayloadTooLarge, 413}, {"415", apperror.UnsupportedMediaType, 415}, {"500", apperror.Internal, 500}, {"503", apperror.Unavailable, 503}}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gin.SetMode(gin.TestMode)
+			r := gin.New()
+			r.GET("/", func(c *gin.Context) { Error(c, NewProblemForTest(tc.kind)) })
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+			if rec.Code != tc.status || rec.Header().Get("Content-Type") != "application/problem+json" {
+				t.Fatalf("got status=%d content-type=%q", rec.Code, rec.Header().Get("Content-Type"))
+			}
+		})
+	}
+}
+
+func NewProblemForTest(kind apperror.Kind) error {
+	codes := map[apperror.Kind]string{apperror.InvalidRequest: "BAD_REQUEST", apperror.Unauthorized: "UNAUTHORIZED", apperror.Forbidden: "FORBIDDEN", apperror.NotFound: "NOT_FOUND", apperror.MethodNotAllowed: "METHOD_NOT_ALLOWED", apperror.PayloadTooLarge: "PAYLOAD_TOO_LARGE", apperror.UnsupportedMediaType: "UNSUPPORTED_MEDIA_TYPE", apperror.Internal: "INTERNAL_ERROR", apperror.Unavailable: "UNAVAILABLE"}
+	return apperror.New(kind, codes[kind], "safe public message")
+}

@@ -27,7 +27,7 @@ func Load(getenv func(string) string) (Config, error) {
 	if raw := strings.TrimSpace(getenv("CLOUD_HTTP_PORT")); raw != "" {
 		c.Port, err = strconv.Atoi(raw)
 		if err != nil {
-			return Config{}, fmt.Errorf("CLOUD_HTTP_PORT must be an integer: %w", err)
+			return Config{}, fmt.Errorf("CLOUD_HTTP_PORT must be an integer")
 		}
 	}
 	if err := c.Validate(); err != nil {
@@ -48,6 +48,9 @@ func split(v string) []string {
 	return strings.Split(v, ",")
 }
 func (c Config) Validate() error {
+	if err := c.Shared.Validate(); err != nil {
+		return err
+	}
 	if strings.TrimSpace(c.Host) == "" {
 		return fmt.Errorf("CLOUD_HTTP_HOST must not be empty")
 	}

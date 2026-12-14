@@ -25,11 +25,22 @@ func Load(getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	c := Config{Shared: common, Host: value(getenv, "LOCAL_HTTP_HOST", "127.0.0.1"), Port: 0, Bootstrap: strings.EqualFold(value(getenv, "LOCAL_BOOTSTRAP", "false"), "true") || value(getenv, "LOCAL_BOOTSTRAP", "") == "1", BootstrapVersion: "1"}
+	rawBootstrap := strings.TrimSpace(getenv("LOCAL_BOOTSTRAP"))
+	bootstrap := false
+	if rawBootstrap != "" {
+		switch strings.ToLower(rawBootstrap) {
+		case "true", "1":
+			bootstrap = true
+		case "false", "0":
+		default:
+			return Config{}, fmt.Errorf("LOCAL_BOOTSTRAP must be a boolean")
+		}
+	}
+	c := Config{Shared: common, Host: value(getenv, "LOCAL_HTTP_HOST", "127.0.0.1"), Port: 0, Bootstrap: bootstrap, BootstrapVersion: "1"}
 	if raw := strings.TrimSpace(getenv("LOCAL_HTTP_PORT")); raw != "" {
 		c.Port, err = strconv.Atoi(raw)
 		if err != nil {
-			return Config{}, fmt.Errorf("LOCAL_HTTP_PORT must be an integer: %w", err)
+			return Config{}, fmt.Errorf("LOCAL_HTTP_PORT must be an integer")
 		}
 	}
 	if err := c.Validate(); err != nil {
@@ -44,6 +55,9 @@ func value(getenv func(string) string, key, fallback string) string {
 	return fallback
 }
 func (c Config) Validate() error {
+	if err := c.Shared.Validate(); err != nil {
+		return err
+	}
 	if c.Host != "127.0.0.1" {
 		return fmt.Errorf("LOCAL_HTTP_HOST must be exactly 127.0.0.1")
 	}

@@ -90,7 +90,7 @@ func duration(getenv func(string) string, key string, fallback time.Duration) (t
 	}
 	d, err := time.ParseDuration(v)
 	if err != nil {
-		return 0, fmt.Errorf("%s must be a valid duration: %w", key, err)
+		return 0, fmt.Errorf("%s must be a valid duration", key)
 	}
 	return d, nil
 }
@@ -102,7 +102,7 @@ func int64Value(getenv func(string) string, key string, fallback int64) (int64, 
 	}
 	n, err := strconv.ParseInt(v, 10, 64)
 	if err != nil {
-		return 0, fmt.Errorf("%s must be an integer: %w", key, err)
+		return 0, fmt.Errorf("%s must be an integer", key)
 	}
 	return n, nil
 }
@@ -114,7 +114,7 @@ func intValue(getenv func(string) string, key string, fallback int) (int, error)
 	}
 	n, err := strconv.Atoi(v)
 	if err != nil {
-		return 0, fmt.Errorf("%s must be an integer: %w", key, err)
+		return 0, fmt.Errorf("%s must be an integer", key)
 	}
 	return n, nil
 }
@@ -126,17 +126,17 @@ func (c Shared) Validate() error {
 	switch c.Environment {
 	case "development", "test", "staging", "production":
 	default:
-		return fmt.Errorf("APP_ENV has unsupported value %q", c.Environment)
+		return fmt.Errorf("APP_ENV has an unsupported value")
 	}
 	switch c.LogLevel {
 	case "debug", "info", "warn", "error":
 	default:
-		return fmt.Errorf("APP_LOG_LEVEL has unsupported value %q", c.LogLevel)
+		return fmt.Errorf("APP_LOG_LEVEL has an unsupported value")
 	}
 	switch c.LogFormat {
 	case "json", "text":
 	default:
-		return fmt.Errorf("APP_LOG_FORMAT has unsupported value %q", c.LogFormat)
+		return fmt.Errorf("APP_LOG_FORMAT has an unsupported value")
 	}
 	for name, d := range map[string]time.Duration{"HTTP_READ_HEADER_TIMEOUT": c.ReadHeaderTimeout, "HTTP_READ_TIMEOUT": c.ReadTimeout, "HTTP_WRITE_TIMEOUT": c.WriteTimeout, "HTTP_IDLE_TIMEOUT": c.IdleTimeout, "HTTP_SHUTDOWN_TIMEOUT": c.ShutdownTimeout} {
 		if d <= 0 || d > 10*time.Minute {
@@ -160,8 +160,10 @@ func ValidateTrustedProxies(values []string) error {
 			continue
 		}
 		if net.ParseIP(v) == nil {
-			if _, _, err := net.ParseCIDR(v); err != nil {
-				return fmt.Errorf("invalid trusted proxy %q", v)
+			if _, network, err := net.ParseCIDR(v); err != nil {
+				return fmt.Errorf("invalid trusted proxy entry")
+			} else if ones, _ := network.Mask.Size(); ones == 0 {
+				return fmt.Errorf("catch-all trusted proxy is not allowed")
 			}
 		}
 	}

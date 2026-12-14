@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	localconfig "example.invalid/api-testing-platform/backend/internal/local/config"
 	localserver "example.invalid/api-testing-platform/backend/internal/local/server"
@@ -28,11 +29,19 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	defer app.Listener.Close()
 	if cfg.Bootstrap {
-		if err := session.WriteBootstrap(os.Stdout, session.Bootstrap{ProtocolVersion: app.BootstrapVersion, Port: app.Port(), Token: app.Token}); err != nil {
+		if session.IsInteractive(os.Stdout) {
+			_ = app.Listener.Close()
+			fmt.Fprintln(os.Stderr, "bootstrap requires an isolated parent-process pipe")
+			os.Exit(1)
+		}
+		if err := session.WriteBootstrapWithTimeout(os.Stdout, session.Bootstrap{ProtocolVersion: app.BootstrapVersion, Port: app.Port(), Token: app.Token}, 2*time.Second); err != nil {
+			_ = app.Listener.Close()
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
+		_ = os.Stdout.Close()
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

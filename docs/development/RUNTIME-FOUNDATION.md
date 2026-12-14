@@ -4,25 +4,26 @@
 
 The local and cloud binaries load environment variables deterministically, validate typed configuration, bind one listener, and run a Gin router on `net/http.Server`. `version` exits before configuration or listener startup. `.env.example` is documentation only; no `.env` file is loaded automatically.
 
-Local defaults are `127.0.0.1:0`; the assigned port is obtained from the bound listener. Cloud development defaults are `127.0.0.1:8080`. Local wildcard and non-loopback hosts are rejected. Cloud trusted-proxy values are validated but not enabled in this phase; forwarded headers are not trusted.
+Local defaults are `127.0.0.1:0`; the assigned port is obtained from the bound listener. Cloud development defaults are `127.0.0.1:8080`. Local wildcard and non-loopback hosts are rejected. Cloud trusted-proxy values are validated and passed explicitly to Gin; the local runtime never trusts proxies or forwarded headers, and catch-all proxy ranges are rejected.
 
 ## Middleware order
 
 1. Request ID generation and response header.
 2. Security headers and no-store policy.
-3. Maximum request body wrapper.
+3. Structured access logging around the complete request chain.
 4. Panic recovery.
-5. Structured access logging after handlers complete.
-6. Local Host validation.
-7. Local Origin rejection.
-8. Local bearer session authentication.
-9. Versioned route handlers.
+5. Maximum request body wrapper.
+6. Context-error response contract.
+7. Local Host validation.
+8. Local Origin rejection.
+9. Local bearer session authentication.
+10. Versioned route handlers.
 
 Framework-generated no-route and method-not-allowed responses use the same problem contract.
 
 ## Local session and bootstrap
 
-Each local process generates 32 random bytes with `crypto/rand`, encoded using unpadded URL-safe base64. The token is memory-only and is accepted only as a single strict `Authorization: Bearer` value using constant-time comparison. `LOCAL_BOOTSTRAP=true` writes one JSON bootstrap record containing protocol version, actual port, and token to stdout; logs use stderr. Ordinary startup never prints the token. Electron integration and persistent credential storage are deferred.
+Each local process generates 32 random bytes with `crypto/rand`, encoded using unpadded URL-safe base64. The token is memory-only and is accepted only as a single strict `Authorization: Bearer` value using constant-time comparison. `LOCAL_BOOTSTRAP=true` requires a non-interactive named-pipe-like stdout transport, validates protocol/port/token framing, writes one bounded JSON line within a timeout, and keeps logs on stderr. The same-user parent-process trust boundary cannot be proven by pipe detection alone; OS-specific Electron integration remains deferred. Ordinary startup never prints the token.
 
 ## Responses and logging
 
@@ -30,7 +31,7 @@ Success responses use the documented envelope in `docs/api/RESPONSE-CONTRACT.md`
 
 ## Lifecycle
 
-Readiness is concurrency-safe and transitions false before graceful shutdown. Shutdown honors the configured deadline and uses `http.Server.Shutdown`; process exit decisions remain in command entry points. No database or outbound API calls occur at startup.
+Readiness is concurrency-safe and transitions false before graceful shutdown or unexpected serve failure. Shutdown honors the configured deadline, then calls `http.Server.Close` as a forced-close fallback; process exit decisions remain in command entry points. Unexpected serve errors propagate promptly. No database or outbound API calls occur at startup.
 
 ## Deferred
 

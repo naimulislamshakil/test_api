@@ -11,9 +11,22 @@ const Redacted = "[REDACTED]"
 
 var sensitive = map[string]struct{}{"authorization": {}, "proxy-authorization": {}, "cookie": {}, "set-cookie": {}, "password": {}, "secret": {}, "token": {}, "access token": {}, "refresh token": {}, "api key": {}, "session token": {}, "ai provider key": {}, "client secret": {}, "private key": {}}
 
+func normalized(key string) string {
+	key = strings.ToLower(strings.TrimSpace(key))
+	key = strings.NewReplacer("_", "", "-", "", " ", "").Replace(key)
+	return key
+}
 func IsSensitive(key string) bool {
-	_, ok := sensitive[strings.ToLower(strings.TrimSpace(key))]
-	return ok
+	key = normalized(key)
+	for candidate := range sensitive {
+		if normalized(candidate) == key {
+			return true
+		}
+	}
+	if _, ok := map[string]struct{}{"passwd": {}, "credentials": {}}[key]; ok {
+		return true
+	}
+	return false
 }
 func Redact(key string, value any) any {
 	if IsSensitive(key) {
@@ -37,6 +50,13 @@ func RedactAttrs(attrs ...slog.Attr) []slog.Attr {
 	return out
 }
 
+func replaceAttr(_ []string, a slog.Attr) slog.Attr {
+	if IsSensitive(a.Key) {
+		return slog.String(a.Key, Redacted)
+	}
+	return a
+}
+
 func New(level, format string, w io.Writer) *slog.Logger {
 	var lv slog.Level
 	switch strings.ToLower(level) {
@@ -49,7 +69,7 @@ func New(level, format string, w io.Writer) *slog.Logger {
 	default:
 		lv = slog.LevelInfo
 	}
-	opts := &slog.HandlerOptions{Level: lv}
+	opts := &slog.HandlerOptions{Level: lv, ReplaceAttr: replaceAttr}
 	if strings.EqualFold(format, "text") {
 		return slog.New(slog.NewTextHandler(w, opts))
 	}

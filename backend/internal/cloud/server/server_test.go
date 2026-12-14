@@ -10,7 +10,7 @@ import (
 
 func TestCloudHealthIsPublicAndSafe(t *testing.T) {
 	common, _ := sharedconfig.LoadShared(func(string) string { return "" })
-	app, err := New(cloudconfig.Config{Shared: common, Host: "127.0.0.1", Port: 0}, nil)
+	app, err := New(cloudconfig.Config{Shared: common, Host: "127.0.0.1", Port: 18081}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,5 +29,19 @@ func TestCloudHealthIsPublicAndSafe(t *testing.T) {
 	app.HTTP.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/ready", nil))
 	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Content-Type") != "application/problem+json" {
 		t.Fatalf("unexpected not-ready response: %d %q", rec.Code, rec.Body.String())
+	}
+	app.Readiness.SetReady(true)
+	rec = httptest.NewRecorder()
+	app.HTTP.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/health", nil))
+	if rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Allow") != "GET" {
+		t.Fatalf("unexpected 405 response: %d allow=%q", rec.Code, rec.Header().Get("Allow"))
+	}
+}
+
+func TestCloudConstructorValidatesDirectConfig(t *testing.T) {
+	common, _ := sharedconfig.LoadShared(func(string) string { return "" })
+	_, err := New(cloudconfig.Config{Shared: common, Host: "0.0.0.0", Port: 0}, nil)
+	if err == nil {
+		t.Fatal("expected direct config validation failure")
 	}
 }

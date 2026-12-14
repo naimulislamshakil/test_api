@@ -22,3 +22,14 @@ func TestLoadAcceptsDynamicPort(t *testing.T) {
 		t.Fatalf("unexpected local config: %+v", c)
 	}
 }
+func TestLoadRejectsInvalidBootstrapBoolean(t *testing.T) {
+	_, err := Load(func(key string) string {
+		if key == "LOCAL_BOOTSTRAP" {
+			return "maybe"
+		}
+		return ""
+	})
+	if err == nil {
+		t.Fatal("expected boolean validation error")
+	}
+}

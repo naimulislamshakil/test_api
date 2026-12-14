@@ -29,6 +29,9 @@ type App struct {
 }
 
 func New(cfg cloudconfig.Config, logWriter io.Writer) (*App, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
 	if logWriter == nil {
 		logWriter = os.Stderr
 	}
@@ -37,21 +40,25 @@ func New(cfg cloudconfig.Config, logWriter io.Writer) (*App, error) {
 		return nil, fmt.Errorf("listen on cloud address: %w", err)
 	}
 	log := logging.New(cfg.Shared.LogLevel, cfg.Shared.LogFormat, logWriter).With("application", cfg.Shared.AppName, "runtime", "cloud")
-	gin.SetMode(gin.ReleaseMode)
+	middleware.ConfigureGin()
 	router := gin.New()
 	router.HandleMethodNotAllowed = true
-	if err := router.SetTrustedProxies(nil); err != nil {
+	router.RedirectTrailingSlash = false
+	router.RedirectFixedPath = false
+	if err := router.SetTrustedProxies(cfg.TrustedProxies); err != nil {
 		_ = listener.Close()
 		return nil, fmt.Errorf("disable trusted proxies: %w", err)
 	}
 	readiness := &lifecycle.Readiness{}
 	readiness.SetReady(true)
-	router.Use(middleware.RequestID(), middleware.SecurityHeaders(), middleware.BodyLimit(cfg.Shared.MaxRequestBodyBytes), middleware.Recovery(log), middleware.AccessLog(log))
+	router.Use(middleware.RequestID(), middleware.SecurityHeaders(), middleware.AccessLog(log), middleware.Recovery(log), middleware.BodyLimit(cfg.Shared.MaxRequestBodyBytes), middleware.ErrorContract())
 	router.NoRoute(func(c *gin.Context) {
 		response.Error(c, apperror.New(apperror.NotFound, "NOT_FOUND", "Resource was not found"))
 	})
 	router.NoMethod(func(c *gin.Context) {
-		c.Header("Allow", "GET")
+		if allow := middleware.AllowedMethods(router.Routes(), c.Request.URL.Path); allow != "" {
+			c.Header("Allow", allow)
+		}
 		response.Error(c, apperror.New(apperror.MethodNotAllowed, "METHOD_NOT_ALLOWED", "Method is not allowed"))
 	})
 	api := router.Group("/api/v1")
@@ -71,13 +78,18 @@ func (a *App) Run(ctx context.Context, shutdownTimeout time.Duration) error {
 	done := make(chan error, 1)
 	a.log.Info("runtime ready", "address", a.Address())
 	go func() { done <- a.Serve() }()
-	<-ctx.Done()
-	a.log.Info("runtime shutting down")
-	a.Readiness.SetReady(false)
-	shutdownErr := lifecycle.Shutdown(context.Background(), a.HTTP, shutdownTimeout)
-	serveErr := <-done
-	if shutdownErr != nil {
-		return shutdownErr
+	select {
+	case serveErr := <-done:
+		a.Readiness.SetReady(false)
+		return serveErr
+	case <-ctx.Done():
+		a.Readiness.SetReady(false)
+		a.log.Info("runtime shutting down")
+		shutdownErr := lifecycle.Shutdown(context.Background(), a.HTTP, shutdownTimeout)
+		serveErr := <-done
+		if shutdownErr != nil {
+			return shutdownErr
+		}
+		return serveErr
 	}
-	return serveErr
 }

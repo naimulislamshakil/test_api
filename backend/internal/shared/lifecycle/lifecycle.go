@@ -3,6 +3,7 @@ package lifecycle
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"sync/atomic"
 	"time"
@@ -16,5 +17,13 @@ func (r *Readiness) Ready() bool     { return r.ready.Load() }
 func Shutdown(ctx context.Context, server *http.Server, deadline time.Duration) error {
 	r, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
-	return server.Shutdown(r)
+	shutdownErr := server.Shutdown(r)
+	if shutdownErr == nil {
+		return nil
+	}
+	closeErr := server.Close()
+	if closeErr != nil && closeErr != http.ErrServerClosed {
+		return errors.Join(shutdownErr, closeErr)
+	}
+	return shutdownErr
 }

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"example.invalid/api-testing-platform/backend/internal/shared/apperror"
@@ -16,6 +17,50 @@ import (
 	"example.invalid/api-testing-platform/backend/internal/shared/response"
 	"github.com/gin-gonic/gin"
 )
+
+var ginReleaseOnce sync.Once
+
+func ConfigureGin() { ginReleaseOnce.Do(func() { gin.SetMode(gin.ReleaseMode) }) }
+
+func AllowedMethods(routes gin.RoutesInfo, path string) string {
+	seen := make(map[string]bool)
+	for _, route := range routes {
+		if route.Method == "HEAD" || route.Method == "OPTIONS" {
+			continue
+		}
+		if routePathMatches(route.Path, path) {
+			seen[route.Method] = true
+		}
+	}
+	ordered := []string{"GET", "POST", "PUT", "PATCH", "DELETE", "CONNECT", "TRACE"}
+	values := make([]string, 0, len(seen))
+	for _, method := range ordered {
+		if seen[method] {
+			values = append(values, method)
+		}
+	}
+	return strings.Join(values, ", ")
+}
+
+func routePathMatches(pattern, path string) bool {
+	p := strings.Split(strings.Trim(pattern, "/"), "/")
+	v := strings.Split(strings.Trim(path, "/"), "/")
+	if len(p) == 1 && p[0] == "" {
+		return path == "/"
+	}
+	for i := 0; i < len(p); i++ {
+		if i >= len(v) {
+			return false
+		}
+		if strings.HasPrefix(p[i], "*") {
+			return true
+		}
+		if !strings.HasPrefix(p[i], ":") && p[i] != v[i] {
+			return false
+		}
+	}
+	return len(p) == len(v)
+}
 
 func RequestID() gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -42,12 +87,26 @@ func SecurityHeaders() gin.HandlerFunc {
 }
 
 func BodyLimit(max int64) gin.HandlerFunc {
-	return func(c *gin.Context) { c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, max); c.Next() }
+	return func(c *gin.Context) {
+		if c.Request.ContentLength > max {
+			response.Error(c, apperror.New(apperror.PayloadTooLarge, "PAYLOAD_TOO_LARGE", "Request body is too large"))
+			return
+		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, max)
+		c.Next()
+	}
 }
 
 func OriginRejector() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if c.GetHeader("Origin") != "" {
+		present := false
+		for key := range c.Request.Header {
+			if strings.EqualFold(key, "Origin") {
+				present = true
+				break
+			}
+		}
+		if present {
 			response.Error(c, apperror.New(apperror.Forbidden, "ORIGIN_NOT_ALLOWED", "Browser-origin requests are not allowed"))
 			return
 		}

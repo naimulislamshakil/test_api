@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"bytes"
+	"example.invalid/api-testing-platform/backend/internal/shared/apperror"
 	"example.invalid/api-testing-platform/backend/internal/shared/logging"
 	"github.com/gin-gonic/gin"
 	"io"
@@ -109,5 +110,49 @@ func TestRecoveryReturnsSafeProblem(t *testing.T) {
 	}
 	if !bytes.Contains(logs.Bytes(), []byte("panic recovered")) {
 		t.Fatal("recovery was not logged")
+	}
+}
+
+func TestAllowedMethodsMatchesParameterizedRoutes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.GET("/items/:id", func(c *gin.Context) {})
+	r.POST("/items/:id", func(c *gin.Context) {})
+	r.DELETE("/items/:id", func(c *gin.Context) {})
+	if got := AllowedMethods(r.Routes(), "/items/42"); got != "GET, POST, DELETE" {
+		t.Fatalf("got %q", got)
+	}
+	if got := AllowedMethods(r.Routes(), "/unknown"); got != "" {
+		t.Fatalf("unknown path advertised %q", got)
+	}
+}
+
+func TestOriginRejectsEmptyAndDuplicateHeaders(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(RequestID(), OriginRejector())
+	r.GET("/", func(c *gin.Context) { c.Status(http.StatusOK) })
+	for _, values := range [][]string{{""}, {"https://one", "https://two"}} {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		for _, value := range values {
+			req.Header.Add("Origin", value)
+		}
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("origin values %v got %d", values, rec.Code)
+		}
+	}
+}
+
+func TestErrorContractHandlesContextErrors(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(RequestID(), ErrorContract())
+	r.GET("/", func(c *gin.Context) { _ = c.Error(apperror.New(apperror.Conflict, "CONFLICT", "safe conflict")) })
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("got %d", rec.Code)
 	}
 }
