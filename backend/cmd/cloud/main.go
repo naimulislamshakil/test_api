@@ -40,7 +40,13 @@ func main() {
 		}
 		defer pool.Close()
 	}
-	app, err := cloudserver.New(cfg, os.Stderr)
+	readinessCheck := func(ctx context.Context) error {
+		if pool == nil {
+			return nil
+		}
+		return clouddb.HealthCheck(ctx, pool)
+	}
+	app, err := cloudserver.NewWithReadiness(cfg, os.Stderr, readinessCheck)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

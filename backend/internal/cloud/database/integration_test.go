@@ -52,6 +52,21 @@ func TestPostgresIntegration(t *testing.T) {
 	if _, dirty, err := postgresdb.MigrationVersion(ctx, migrationPool); err != nil || dirty {
 		t.Fatalf("migration version dirty=%v err=%v", dirty, err)
 	}
+	var version int
+	var dirty bool
+	if err := runtimePool.QueryRow(ctx, "SELECT version, dirty FROM schema_migrations LIMIT 1").Scan(&version, &dirty); err != nil || dirty {
+		t.Fatalf("runtime migration status inspection failed: version=%d dirty=%v err=%v", version, dirty, err)
+	}
+	for _, statement := range []string{
+		"INSERT INTO schema_migrations(version, dirty) VALUES (999, false)",
+		"UPDATE schema_migrations SET dirty = true",
+		"DELETE FROM schema_migrations",
+		"TRUNCATE schema_migrations",
+	} {
+		if _, err := runtimePool.Exec(ctx, statement); err == nil {
+			t.Fatalf("runtime identity unexpectedly executed %q", statement)
+		}
+	}
 	if err := postgresdb.RunMigrations(ctx, migrationPool, false); err != nil {
 		t.Fatal(err)
 	}

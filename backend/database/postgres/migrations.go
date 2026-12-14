@@ -39,6 +39,15 @@ func RunMigrations(ctx context.Context, pool *pgxpool.Pool, up bool) error {
 	if err := db.PingContext(ctx); err != nil {
 		return fmt.Errorf("postgres migration connection failed")
 	}
+	if _, err := db.ExecContext(ctx, `DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'api_runtime') THEN
+    EXECUTE format('REVOKE ALL ON TABLE %I.schema_migrations FROM api_runtime', current_schema());
+    EXECUTE format('GRANT SELECT ON TABLE %I.schema_migrations TO api_runtime', current_schema());
+  END IF;
+END $$;`); err != nil {
+		return fmt.Errorf("postgres migration metadata protection failed")
+	}
 	if up {
 		err = m.Up()
 	} else {

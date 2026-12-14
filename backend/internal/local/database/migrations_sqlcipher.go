@@ -8,9 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"sync"
+	"os"
+	"path/filepath"
+	"time"
 
 	"example.invalid/api-testing-platform/backend/database/sqlite"
+	"github.com/gofrs/flock"
 	"github.com/golang-migrate/migrate/v4"
 	"github.com/golang-migrate/migrate/v4/database"
 	"github.com/golang-migrate/migrate/v4/source/iofs"
@@ -31,7 +34,7 @@ func RunMigrations(ctx context.Context, db *sql.DB, up bool) error {
 	if err != nil {
 		return fmt.Errorf("SQLCipher migration source: %w", err)
 	}
-	driver, err := newMigrationDriver(db)
+	driver, err := newMigrationDriver(ctx, db)
 	if err != nil {
 		return err
 	}
@@ -53,13 +56,21 @@ func RunMigrations(ctx context.Context, db *sql.DB, up bool) error {
 }
 
 type migrationDriver struct {
-	db     *sql.DB
-	mu     sync.Mutex
-	locked bool
+	db   *sql.DB
+	lock *flock.Flock
+	ctx  context.Context
 }
 
-func newMigrationDriver(db *sql.DB) (database.Driver, error) {
-	d := &migrationDriver{db: db}
+func newMigrationDriver(ctx context.Context, db *sql.DB) (database.Driver, error) {
+	var dbPath string
+	if err := db.QueryRow(`SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&dbPath); err != nil || dbPath == "" {
+		return nil, fmt.Errorf("SQLCipher migrations require a file-backed database")
+	}
+	lockPath := filepath.Join(filepath.Dir(dbPath), "."+filepath.Base(dbPath)+".migrate.lock")
+	if info, err := os.Lstat(lockPath); err == nil && (info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular()) {
+		return nil, fmt.Errorf("SQLCipher migration lock has an unsafe file type")
+	}
+	d := &migrationDriver{db: db, lock: flock.New(lockPath), ctx: ctx}
 	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER NOT NULL, dirty BOOLEAN NOT NULL)`); err != nil {
 		return nil, fmt.Errorf("SQLCipher migration metadata: %w", err)
 	}
@@ -69,25 +80,27 @@ func newMigrationDriver(db *sql.DB) (database.Driver, error) {
 func (*migrationDriver) Open(string) (database.Driver, error) {
 	return nil, fmt.Errorf("SQLCipher migration driver requires an initialized connection")
 }
-func (*migrationDriver) Close() error { return nil }
+func (d *migrationDriver) Close() error {
+	if d.lock != nil && d.lock.Locked() {
+		return d.lock.Unlock()
+	}
+	return nil
+}
 func (d *migrationDriver) Lock() error {
-	d.mu.Lock()
-	if d.locked {
-		d.mu.Unlock()
+	locked, err := d.lock.TryLockContext(d.ctx, time.Second)
+	if err != nil {
+		return fmt.Errorf("SQLCipher migration lock failed")
+	}
+	if !locked {
 		return database.ErrLocked
 	}
-	d.locked = true
-	d.mu.Unlock()
 	return nil
 }
 func (d *migrationDriver) Unlock() error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if !d.locked {
+	if !d.lock.Locked() {
 		return database.ErrNotLocked
 	}
-	d.locked = false
-	return nil
+	return d.lock.Unlock()
 }
 func (d *migrationDriver) Run(r io.Reader) error {
 	query, err := io.ReadAll(r)

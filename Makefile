@@ -48,7 +48,7 @@ db-down:
 
 security:
 	cd $(MODULE_DIR) && go mod verify
-	cd $(MODULE_DIR) && go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+	cd $(MODULE_DIR) && go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
 build: build-local build-cloud build-cli
 

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -41,6 +42,9 @@ func Open(ctx context.Context, cfg Config, provider shared.KeyProvider) (*sql.DB
 	if err != nil {
 		return nil, err
 	}
+	if err := shared.ValidateDatabaseSidecars(path); err != nil {
+		return nil, err
+	}
 	if _, statErr := os.Stat(path); statErr == nil {
 		if err := VerifyEncryptedFile(path); err != nil {
 			return nil, err
@@ -60,13 +64,18 @@ func Open(ctx context.Context, cfg Config, provider shared.KeyProvider) (*sql.DB
 		db.Close()
 		return nil, fmt.Errorf("SQLCipher ping failed")
 	}
-	var integrity string
-	if err := db.QueryRowContext(ctx, "PRAGMA cipher_integrity_check").Scan(&integrity); err != nil || !strings.EqualFold(integrity, "ok") {
+	if err := verifyCipherCapabilities(ctx, db); err != nil {
 		db.Close()
-		if err == nil {
-			err = fmt.Errorf("integrity result %q", integrity)
-		}
-		return nil, fmt.Errorf("SQLCipher integrity check failed")
+		return nil, err
+	}
+	if err := verifyCipherIntegrity(ctx, db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	var structural string
+	if err := db.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&structural); err != nil || !strings.EqualFold(structural, "ok") {
+		db.Close()
+		return nil, fmt.Errorf("SQLCipher structural integrity check failed")
 	}
 	var foreignKeys int
 	if err := db.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&foreignKeys); err != nil || foreignKeys != 1 {
@@ -85,6 +94,44 @@ func Open(ctx context.Context, cfg Config, provider shared.KeyProvider) (*sql.DB
 	return db, nil
 }
 
+func verifyCipherCapabilities(ctx context.Context, db *sql.DB) error {
+	var version, provider, providerVersion string
+	if err := db.QueryRowContext(ctx, "PRAGMA cipher_version").Scan(&version); err != nil || strings.TrimSpace(version) == "" {
+		return fmt.Errorf("SQLCipher capability unavailable")
+	}
+	if err := db.QueryRowContext(ctx, "PRAGMA cipher_provider").Scan(&provider); err != nil || strings.TrimSpace(provider) == "" {
+		return fmt.Errorf("SQLCipher cryptographic provider unavailable")
+	}
+	if err := db.QueryRowContext(ctx, "PRAGMA cipher_provider_version").Scan(&providerVersion); err != nil || strings.TrimSpace(providerVersion) == "" {
+		return fmt.Errorf("SQLCipher cryptographic provider version unavailable")
+	}
+	return nil
+}
+
+func verifyCipherIntegrity(ctx context.Context, db *sql.DB) error {
+	rows, err := db.QueryContext(ctx, "PRAGMA cipher_integrity_check")
+	if err != nil {
+		return fmt.Errorf("SQLCipher integrity check unavailable")
+	}
+	defer rows.Close()
+	var diagnostic string
+	for rows.Next() {
+		if err := rows.Scan(&diagnostic); err != nil {
+			return fmt.Errorf("SQLCipher integrity diagnostic unavailable")
+		}
+		if strings.TrimSpace(diagnostic) != "" {
+			return fmt.Errorf("SQLCipher integrity check failed")
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("SQLCipher integrity check failed")
+	}
+	// SQLCipher 4.14 documents zero rows as a consistent database; the
+	// capability checks above prevent an unsupported PRAGMA from being treated
+	// as encryption evidence.
+	return nil
+}
+
 func buildSQLCipherDSN(path string, key []byte, busyTimeout int) string {
 	keyHex := hex.EncodeToString(key)
 	params := url.Values{}
@@ -101,11 +148,16 @@ func buildSQLCipherDSN(path string, key []byte, busyTimeout int) string {
 }
 
 func VerifyEncryptedFile(path string) error {
-	data, err := os.ReadFile(path)
+	file, err := os.Open(path)
 	if err != nil {
 		return err
 	}
-	if len(data) >= 16 && string(data[:15]) == "SQLite format 3" {
+	defer file.Close()
+	header := make([]byte, 16)
+	if _, err := io.ReadFull(file, header); err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return err
+	}
+	if string(header[:15]) == "SQLite format 3" {
 		return fmt.Errorf("database has an unencrypted SQLite header")
 	}
 	return nil

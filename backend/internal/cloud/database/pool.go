@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"time"
@@ -30,6 +31,9 @@ func OpenPool(ctx context.Context, cfg Config) (*pgxpool.Pool, error) {
 	if cfg.Environment == "production" && (parsed.ConnConfig.TLSConfig == nil || parsed.ConnConfig.TLSConfig.InsecureSkipVerify || parsed.ConnConfig.TLSConfig.ServerName == "") {
 		return nil, fmt.Errorf("production cloud database TLS verification is not enabled")
 	}
+	if cfg.Environment == "production" {
+		parsed.ConnConfig.TLSConfig.MinVersion = tls.VersionTLS12
+	}
 	pool, err := pgxpool.NewWithConfig(ctx, parsed)
 	if err != nil {
 		return nil, fmt.Errorf("database pool could not be created")
@@ -52,6 +56,13 @@ func HealthCheck(ctx context.Context, pool *pgxpool.Pool) error {
 
 func WithTransaction(ctx context.Context, pool *pgxpool.Pool, fn func(pgx.Tx) error) (err error) {
 	return withTransactionTimeout(ctx, pool, 5*time.Second, fn)
+}
+
+func WithTransactionConfigured(ctx context.Context, pool *pgxpool.Pool, cfg Config, fn func(pgx.Tx) error) (err error) {
+	if cfg.TransactionCleanupTimeout <= 0 {
+		return fmt.Errorf("transaction cleanup timeout is invalid")
+	}
+	return withTransactionTimeout(ctx, pool, cfg.TransactionCleanupTimeout, fn)
 }
 
 func withTransactionTimeout(ctx context.Context, pool *pgxpool.Pool, cleanupTimeout time.Duration, fn func(pgx.Tx) error) (err error) {

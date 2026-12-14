@@ -30,3 +30,5 @@ docker compose -f infrastructure/docker/compose.yaml up -d --wait postgres
 The integration test requires `TEST_DATABASE_URL` and `TEST_MIGRATION_DATABASE_URL`; it fails when either is missing instead of silently skipping. The SQLCipher test requires CGO, a C compiler, and OpenSSL/libcrypto.
 
 The Phase 1.2 bootstrap writer goroutine trust/cleanup risk remains unchanged and is not resolved by this database work.
+
+The previous `govulncheck@v1.1.4` crashed under Go 1.27.4 in CI while building SSA. The remediation pins the maintained official `golang.org/x/vuln` v1.11.0 tool in CI and Makefile commands. Go scanning remains separate from native SQLCipher/OpenSSL review.

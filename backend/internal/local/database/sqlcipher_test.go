@@ -3,8 +3,12 @@
 package database
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
 	"net/url"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -38,7 +42,11 @@ func TestSQLCipherDSNEscapesPathAndPinsSecurityOptions(t *testing.T) {
 func TestSQLCipherEncryptsAndRejectsWrongKey(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "local.sqlite3")
 	cfg := Config{Enabled: true, Path: path, BusyTimeout: 5000}
-	key := shared.StaticTestKey([]byte("01234567890123456789012345678901"))
+	keyBytes := make([]byte, 32)
+	if _, err := rand.Read(keyBytes); err != nil {
+		t.Fatal(err)
+	}
+	key := shared.StaticTestKey(keyBytes)
 	db, err := Open(context.Background(), cfg, key)
 	if err != nil {
 		t.Fatal(err)
@@ -47,16 +55,68 @@ func TestSQLCipherEncryptsAndRejectsWrongKey(t *testing.T) {
 		db.Close()
 		t.Fatal(err)
 	}
+	const marker = "phase13-sqlcipher-marker-7d7f"
+	if _, err := db.Exec(`INSERT INTO foundation_probe(value) VALUES (?)`, marker); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if err := RunMigrations(context.Background(), db, true); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	var migrationVersion int
+	if err := db.QueryRow(`SELECT version FROM schema_migrations LIMIT 1`).Scan(&migrationVersion); err != nil || migrationVersion != 1 {
+		db.Close()
+		t.Fatalf("encrypted migration was not applied: version=%d err=%v", migrationVersion, err)
+	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if err := VerifyEncryptedFile(path); err != nil {
 		t.Fatal(err)
 	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte(marker)) {
+		t.Fatal("synthetic marker was present in plaintext database pages")
+	}
+	for _, sidecar := range []string{path + "-wal", path + "-journal"} {
+		if sidecarData, readErr := os.ReadFile(sidecar); readErr == nil && bytes.Contains(sidecarData, []byte(marker)) {
+			t.Fatalf("synthetic marker was present in plaintext sidecar %s", sidecar)
+		}
+	}
+	ordinary := exec.Command("sqlite3", path, ".schema")
+	if output, err := ordinary.CombinedOutput(); err == nil || bytes.Contains(output, []byte("foundation_probe")) {
+		t.Fatalf("ordinary SQLite unexpectedly read encrypted database: %s", output)
+	}
+	reopened, err := Open(context.Background(), cfg, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	if err := reopened.QueryRow(`SELECT value FROM foundation_probe`).Scan(&got); err != nil || got != marker {
+		reopened.Close()
+		t.Fatalf("encrypted marker read failed: %v", err)
+	}
+	if err := reopened.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(context.Background(), cfg, nil); err != shared.ErrKeyUnavailable {
+		t.Fatalf("missing key error=%v", err)
+	}
 
-	wrong := shared.StaticTestKey([]byte("11234567890123456789012345678901"))
+	wrongBytes := append([]byte(nil), keyBytes...)
+	wrongBytes[0] ^= 0xff
+	wrong := shared.StaticTestKey(wrongBytes)
 	if reopened, err := Open(context.Background(), cfg, wrong); err == nil {
 		reopened.Close()
 		t.Fatal("wrong SQLCipher key unexpectedly opened the database")
+	}
+	if reopened, err := Open(context.Background(), cfg, key); err != nil {
+		t.Fatal(err)
+	} else {
+		defer reopened.Close()
 	}
 }

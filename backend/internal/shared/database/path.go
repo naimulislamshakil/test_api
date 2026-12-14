@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -65,6 +66,8 @@ func mkdirPrivate(path string) error {
 	}
 	if info, err := os.Stat(path); err != nil || !info.IsDir() {
 		return fmt.Errorf("database root is not a directory")
+	} else if runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
+		return fmt.Errorf("database root permissions are too permissive")
 	}
 	return nil
 }
@@ -79,6 +82,20 @@ func rejectUnsafeExistingPath(path string, final bool) error {
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !final && !info.IsDir() || final && !info.Mode().IsRegular() {
 		return fmt.Errorf("database path contains an unsafe file type")
+	}
+	if !final && runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
+		return fmt.Errorf("database directory permissions are too permissive")
+	}
+	return nil
+}
+
+// ValidateDatabaseSidecars rejects pre-existing symlinks or special files that
+// a database driver could otherwise open beside the main database.
+func ValidateDatabaseSidecars(path string) error {
+	for _, suffix := range []string{"-wal", "-shm", "-journal", ".migrate.lock"} {
+		if err := rejectUnsafeExistingPath(path+suffix, true); err != nil {
+			return fmt.Errorf("database sidecar is unsafe")
+		}
 	}
 	return nil
 }

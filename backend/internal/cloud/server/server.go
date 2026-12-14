@@ -22,13 +22,22 @@ import (
 )
 
 type App struct {
-	HTTP      *http.Server
-	Listener  net.Listener
-	Readiness *lifecycle.Readiness
-	log       *slog.Logger
+	HTTP           *http.Server
+	Listener       net.Listener
+	Readiness      *lifecycle.Readiness
+	log            *slog.Logger
+	readinessCheck func(context.Context) error
 }
 
 func New(cfg cloudconfig.Config, logWriter io.Writer) (*App, error) {
+	return newApp(cfg, logWriter, nil)
+}
+
+func NewWithReadiness(cfg cloudconfig.Config, logWriter io.Writer, check func(context.Context) error) (*App, error) {
+	return newApp(cfg, logWriter, check)
+}
+
+func newApp(cfg cloudconfig.Config, logWriter io.Writer, readinessCheck func(context.Context) error) (*App, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -64,7 +73,7 @@ func New(cfg cloudconfig.Config, logWriter io.Writer) (*App, error) {
 	api := router.Group("/api/v1")
 	api.GET("/health", health.Handler(readiness))
 	api.GET("/ready", health.ReadyHandler(readiness))
-	return &App{HTTP: &http.Server{Handler: router, ReadHeaderTimeout: cfg.Shared.ReadHeaderTimeout, ReadTimeout: cfg.Shared.ReadTimeout, WriteTimeout: cfg.Shared.WriteTimeout, IdleTimeout: cfg.Shared.IdleTimeout, MaxHeaderBytes: cfg.Shared.MaxHeaderBytes}, Listener: listener, Readiness: readiness, log: log}, nil
+	return &App{HTTP: &http.Server{Handler: router, ReadHeaderTimeout: cfg.Shared.ReadHeaderTimeout, ReadTimeout: cfg.Shared.ReadTimeout, WriteTimeout: cfg.Shared.WriteTimeout, IdleTimeout: cfg.Shared.IdleTimeout, MaxHeaderBytes: cfg.Shared.MaxHeaderBytes}, Listener: listener, Readiness: readiness, log: log, readinessCheck: readinessCheck}, nil
 }
 func (a *App) Address() string { return a.Listener.Addr().String() }
 func (a *App) Serve() error {
@@ -76,6 +85,14 @@ func (a *App) Serve() error {
 }
 func (a *App) Run(ctx context.Context, shutdownTimeout time.Duration) error {
 	done := make(chan error, 1)
+	monitorDone := make(chan struct{})
+	monitorCtx, stopMonitor := context.WithCancel(ctx)
+	if a.readinessCheck != nil {
+		go a.monitorReadiness(monitorCtx, monitorDone)
+	} else {
+		close(monitorDone)
+	}
+	defer func() { stopMonitor(); <-monitorDone }()
 	a.log.Info("runtime ready", "address", a.Address())
 	go func() { done <- a.Serve() }()
 	select {
@@ -91,5 +108,26 @@ func (a *App) Run(ctx context.Context, shutdownTimeout time.Duration) error {
 			return shutdownErr
 		}
 		return serveErr
+	}
+}
+
+func (a *App) monitorReadiness(ctx context.Context, done chan<- struct{}) {
+	defer close(done)
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	check := func() {
+		checkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		err := a.readinessCheck(checkCtx)
+		cancel()
+		a.Readiness.SetReady(err == nil)
+	}
+	check()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			check()
+		}
 	}
 }

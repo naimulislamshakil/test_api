@@ -9,6 +9,7 @@ permissions:
 jobs:
   foundation:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       # Pin updates must be reviewed against the action's signed release commit.
       - name: Checkout
@@ -48,6 +49,7 @@ jobs:
 
   postgres-integration:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -72,13 +74,14 @@ jobs:
 
   sqlcipher-integration:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - name: Set up native SQLCipher prerequisites
-        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y gcc libssl-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y gcc libssl-dev pkg-config sqlite3
       - name: Set up Go
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
@@ -90,12 +93,14 @@ jobs:
           CGO_ENABLED: '1'
         run: go -C backend test -tags sqlcipher -count=1 ./internal/local/database
       - name: SQLCipher-enabled local build
+        if: always()
         env:
           CGO_ENABLED: '1'
         run: go -C backend build -tags sqlcipher ./cmd/local
 
   security-tooling:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -110,10 +115,13 @@ jobs:
       - name: Dependency integrity
         run: go -C backend mod verify
       - name: Vulnerability scan
-        run: cd backend && go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+        run: cd backend && go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
       - name: Secret scan
+        if: always()
         run: '! git grep -n -E "AKIA[0-9A-Z]{16}|-----BEGIN (RSA|OPENSSH|EC|PRIVATE) KEY-----|ghp_[A-Za-z0-9]{20,}" -- . ":!backend/go.sum"'
       - name: Docker Compose validation
+        if: always()
         run: docker compose -f infrastructure/docker/compose.yaml config --quiet
       - name: Makefile validation
+        if: always()
         run: make help
