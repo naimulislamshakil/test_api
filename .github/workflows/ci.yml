@@ -48,10 +48,10 @@ jobs:
         if: always()
         shell: bash
         run: |
-          rm -f database-coverage.out database-inventory.out
+          rm -f database-coverage.out database-inventory.out database-coverage.json
           go -C backend test -run '^$' -coverprofile database-inventory.out ./database/postgres ./internal/cloud/database ./internal/local/database ./internal/shared/database
           go -C backend test -count=1 -coverprofile database-coverage.out ./database/postgres ./internal/cloud/database ./internal/local/database ./internal/shared/database
-          ./scripts/coverage-gate.sh database-coverage.out database-inventory.out \
+          ./scripts/coverage-gate.sh database-coverage.out database-inventory.out database-coverage.json "" "" \
             example.invalid/api-testing-platform/backend/database/postgres=database/postgres \
             example.invalid/api-testing-platform/backend/internal/cloud/database=internal/cloud/database \
             example.invalid/api-testing-platform/backend/internal/local/database=internal/local/database \
@@ -99,16 +99,42 @@ jobs:
           cache: true
       - name: Verify Go toolchain
         run: test "$(go version)" = "go version go1.27.5 linux/amd64" && test "$(go env GOVERSION)" = "go1.27.5"
+      - name: Prepare isolated PostgreSQL TLS fixture
+        shell: bash
+        run: |
+          tls_dir="$RUNNER_TEMP/phase13-postgres-tls"
+          ./scripts/postgres-tls-fixture.sh "$tls_dir"
+          echo "POSTGRES_TLS_DIR=$tls_dir" >> "$GITHUB_ENV"
+          echo "POSTGRES_DATA_VOLUME=phase13_r2_postgres_${GITHUB_RUN_ID}" >> "$GITHUB_ENV"
       - name: Start isolated PostgreSQL
-        run: docker compose -f infrastructure/docker/compose.yaml up -d --wait postgres
+        run: docker compose -f infrastructure/docker/compose.yaml -f infrastructure/docker/compose.tls.yaml up -d --wait postgres
       - name: Run PostgreSQL integration and privilege tests
-        env:
-          TEST_DATABASE_URL: postgres://api_runtime:change-me-runtime-local-only@127.0.0.1:5432/api_dev?sslmode=disable&options=-csearch_path%3Dapp
-          TEST_MIGRATION_DATABASE_URL: postgres://api_migrator:change-me-migration-local-only@127.0.0.1:5432/api_dev?sslmode=disable&options=-csearch_path%3Dapp
-        run: go -C backend test -tags integration -count=1 ./internal/cloud/database
+        shell: bash
+        run: |
+          export TEST_DATABASE_URL='postgres://api_runtime:change-me-runtime-local-only@127.0.0.1:5432/api_dev?sslmode=disable&options=-csearch_path%3Dapp'
+          export TEST_MIGRATION_DATABASE_URL='postgres://api_migrator:change-me-migration-local-only@127.0.0.1:5432/api_dev?sslmode=disable&options=-csearch_path%3Dapp'
+          export TEST_DATABASE_TLS_URL="postgres://api_runtime:change-me-runtime-local-only@127.0.0.1:5432/api_dev?sslmode=verify-full&sslrootcert=${POSTGRES_TLS_DIR}/ca.crt&options=-csearch_path%3Dapp"
+          export TEST_DATABASE_TLS_UNTRUSTED_URL="postgres://api_runtime:change-me-runtime-local-only@127.0.0.1:5432/api_dev?sslmode=verify-full&sslrootcert=${POSTGRES_TLS_DIR}/wrong-ca.crt&options=-csearch_path%3Dapp"
+          export TEST_DATABASE_TLS_BAD_HOST_URL="postgres://api_runtime:change-me-runtime-local-only@localhost:5432/api_dev?sslmode=verify-full&sslrootcert=${POSTGRES_TLS_DIR}/ca.crt&hostaddr=127.0.0.1&options=-csearch_path%3Dapp"
+          go -C backend test -tags integration -count=1 ./internal/cloud/database
+      - name: PostgreSQL integration coverage gate
+        if: always()
+        shell: bash
+        run: |
+          rm -f postgres-coverage.out postgres-inventory.out postgres-coverage.json
+          go -C backend test -run '^$' -tags integration -coverpkg=example.invalid/api-testing-platform/backend/database/postgres,example.invalid/api-testing-platform/backend/internal/cloud/database -coverprofile postgres-inventory.out ./internal/cloud/database
+          export TEST_DATABASE_URL='postgres://api_runtime:change-me-runtime-local-only@127.0.0.1:5432/api_dev?sslmode=disable&options=-csearch_path%3Dapp'
+          export TEST_MIGRATION_DATABASE_URL='postgres://api_migrator:change-me-migration-local-only@127.0.0.1:5432/api_dev?sslmode=disable&options=-csearch_path%3Dapp'
+          export TEST_DATABASE_TLS_URL="postgres://api_runtime:change-me-runtime-local-only@127.0.0.1:5432/api_dev?sslmode=verify-full&sslrootcert=${POSTGRES_TLS_DIR}/ca.crt&options=-csearch_path%3Dapp"
+          export TEST_DATABASE_TLS_UNTRUSTED_URL="postgres://api_runtime:change-me-runtime-local-only@127.0.0.1:5432/api_dev?sslmode=verify-full&sslrootcert=${POSTGRES_TLS_DIR}/wrong-ca.crt&options=-csearch_path%3Dapp"
+          export TEST_DATABASE_TLS_BAD_HOST_URL="postgres://api_runtime:change-me-runtime-local-only@localhost:5432/api_dev?sslmode=verify-full&sslrootcert=${POSTGRES_TLS_DIR}/ca.crt&hostaddr=127.0.0.1&options=-csearch_path%3Dapp"
+          go -C backend test -tags integration -count=1 -coverpkg=example.invalid/api-testing-platform/backend/database/postgres,example.invalid/api-testing-platform/backend/internal/cloud/database -coverprofile postgres-coverage.out ./internal/cloud/database
+          ./scripts/coverage-gate.sh postgres-coverage.out postgres-inventory.out postgres-coverage.json integration 'example.invalid/api-testing-platform/backend/database/postgres,example.invalid/api-testing-platform/backend/internal/cloud/database' \
+            example.invalid/api-testing-platform/backend/database/postgres=database/postgres \
+            example.invalid/api-testing-platform/backend/internal/cloud/database=internal/cloud/database
       - name: Stop isolated PostgreSQL
         if: always()
-        run: docker compose -f infrastructure/docker/compose.yaml down -v
+        run: docker compose -f infrastructure/docker/compose.yaml -f infrastructure/docker/compose.tls.yaml down -v
 
   sqlcipher-integration:
     runs-on: ubuntu-24.04
@@ -150,10 +176,10 @@ jobs:
           CGO_ENABLED: '1'
         shell: bash
         run: |
-          rm -f sqlcipher-coverage.out sqlcipher-inventory.out
+          rm -f sqlcipher-coverage.out sqlcipher-inventory.out sqlcipher-coverage.json
           go -C backend test -run '^$' -tags sqlcipher -coverprofile sqlcipher-inventory.out ./internal/local/database
           go -C backend test -count=1 -tags sqlcipher -coverprofile sqlcipher-coverage.out ./internal/local/database
-          ./scripts/coverage-gate.sh sqlcipher-coverage.out sqlcipher-inventory.out example.invalid/api-testing-platform/backend/internal/local/database=internal/local/database
+          ./scripts/coverage-gate.sh sqlcipher-coverage.out sqlcipher-inventory.out sqlcipher-coverage.json sqlcipher "" example.invalid/api-testing-platform/backend/internal/local/database=internal/local/database
       - name: SQLCipher-enabled local build
         if: always()
         env:

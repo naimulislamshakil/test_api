@@ -2,8 +2,10 @@ package lifecycle
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 )
@@ -30,14 +32,26 @@ func TestReadinessAndShutdown(t *testing.T) {
 
 func TestShutdownForcesCloseAfterDeadline(t *testing.T) {
 	release := make(chan struct{})
+	var releaseOnce sync.Once
+	closeRelease := func() { releaseOnce.Do(func() { close(release) }) }
 	started := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		close(started)
 		<-release
 	}))
+	t.Cleanup(func() {
+		closeRelease()
+		srv.Close()
+	})
 	done := make(chan error, 1)
+	requestCtx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	request, err := http.NewRequestWithContext(requestCtx, http.MethodGet, srv.URL+"/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	go func() {
-		resp, err := http.Get(srv.URL + "/")
+		resp, err := http.DefaultClient.Do(request)
 		if resp != nil {
 			resp.Body.Close()
 		}
@@ -48,11 +62,11 @@ func TestShutdownForcesCloseAfterDeadline(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("request did not reach the blocking handler")
 	}
-	err := Shutdown(context.Background(), srv.Config, 10*time.Millisecond)
-	if err == nil {
+	shutdownErr := Shutdown(context.Background(), srv.Config, 10*time.Millisecond)
+	if shutdownErr == nil || !errors.Is(shutdownErr, context.DeadlineExceeded) {
 		t.Fatal("expected shutdown deadline error")
 	}
-	close(release)
+	closeRelease()
 	select {
 	case <-done:
 	case <-time.After(time.Second):

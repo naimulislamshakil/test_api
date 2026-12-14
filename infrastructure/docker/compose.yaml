@@ -11,7 +11,7 @@ services:
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
-      - api_testing_platform_postgres_data:/var/lib/postgresql/data
+      - ${POSTGRES_DATA_VOLUME:-api_testing_platform_postgres_data}:/var/lib/postgresql/data
       - ./postgres/init:/docker-entrypoint-initdb.d:ro
     networks:
       - api_testing_platform
@@ -23,6 +23,7 @@ services:
 
 volumes:
   api_testing_platform_postgres_data:
+    name: ${POSTGRES_DATA_VOLUME:-api_testing_platform_postgres_data}
 
 networks:
   api_testing_platform:

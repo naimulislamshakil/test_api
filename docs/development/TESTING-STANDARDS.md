@@ -11,3 +11,5 @@ The CI package gate is implemented by `backend/internal/coveragegate` and valida
 Coverage profile paths must be interpreted relative to the module working directory used by the command. Package attribution must use exact source-directory ownership so generated subpackages are not included in parent-package totals. Native PostgreSQL and SQLCipher behavior must remain separately reported as integration evidence.
 
 Coverage acceptance uses an independently generated zero-test instrumentation inventory and a fresh candidate profile. A candidate profile must contain every expected block with matching statement counts; a partial profile is invalid even if its remaining blocks exceed the threshold. Duplicate blocks are finalized before package aggregation.
+
+Coverage metadata additionally binds the inventory to source-content digests, the current Git revision when available, Go toolchain/platform/CGO values, build tags, coverage mode, package inventory, coverpkg, module identity, and the inventory digest. This metadata is evidence binding, not cryptographic attestation against an actor controlling the test environment.

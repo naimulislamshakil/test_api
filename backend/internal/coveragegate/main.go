@@ -24,6 +24,7 @@ type packageCoverage struct{ statements, covered uint64 }
 type sourcePosition struct{ line, column int }
 type coverageBlock struct {
 	file                   string
+	owner                  string
 	identity               string
 	startLine, startColumn int
 	endLine, endColumn     int
@@ -38,13 +39,32 @@ type multiSpec []packageSpec
 func main() {
 	profile := flag.String("profile", "", "coverage profile path")
 	inventory := flag.String("inventory", "", "independent instrumentation inventory profile path")
+	metadata := flag.String("metadata", "", "coverage inventory metadata path")
+	writeMetadataPath := flag.String("write-metadata", "", "write coverage inventory metadata")
+	tags := flag.String("tags", "", "effective Go build tags")
+	coverpkg := flag.String("coverpkg", "", "effective Go coverpkg setting")
 	threshold := flag.Int("threshold", 85, "minimum statement coverage percentage")
 	var specs multiSpec
 	flag.Var(&specs, "package", "required package in the form import/path=directory")
 	flag.Parse()
-	if *profile == "" || *inventory == "" || len(specs) == 0 || *threshold < 0 || *threshold > 100 {
-		fmt.Fprintln(os.Stderr, "usage: coveragegate -profile FILE -inventory FILE -threshold PERCENT -package import/path=directory [...]")
+	if len(specs) == 0 || *threshold < 0 || *threshold > 100 {
+		fmt.Fprintln(os.Stderr, "usage: coveragegate -profile FILE -inventory FILE -metadata FILE -threshold PERCENT -package import/path=directory [...]")
 		os.Exit(2)
+	}
+	if *writeMetadataPath != "" {
+		if err := writeMetadata(*writeMetadataPath, *inventory, *tags, *coverpkg, specs); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *profile == "" || *inventory == "" || *metadata == "" {
+		fmt.Fprintln(os.Stderr, "profile, inventory, and metadata are required")
+		os.Exit(2)
+	}
+	if err := validateMetadata(*metadata, *inventory, *tags, *coverpkg, specs); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
 	result, err := measure(*profile, *inventory, specs)
 	if err != nil {
@@ -123,11 +143,10 @@ func measure(profile, inventory string, specs []packageSpec) (map[string]package
 	}
 	blocksByPackage := make(map[string][]coverageBlock, len(specs))
 	for _, block := range candidate.blocks {
-		owner, ok := blockOwner(block.identity, specs)
-		if !ok {
+		if block.owner == "" {
 			return nil, fmt.Errorf("coverage block has no required package owner: %s", block.identity)
 		}
-		blocksByPackage[owner] = append(blocksByPackage[owner], block)
+		blocksByPackage[block.owner] = append(blocksByPackage[block.owner], block)
 	}
 	for _, spec := range specs {
 		blocks := blocksByPackage[spec.name]
@@ -206,6 +225,7 @@ func parseProfile(filename string, specs []packageSpec) (parsedProfile, error) {
 			continue
 		}
 		block.identity = identity
+		block.owner = owner
 		key := blockKey(block)
 		if previous, exists := blocks[key]; exists {
 			if previous.statements != block.statements {
@@ -223,7 +243,6 @@ func parseProfile(filename string, specs []packageSpec) (parsedProfile, error) {
 			blocks[key] = previous
 			continue
 		}
-		block.identity = owner + "/" + path.Base(identity)
 		blocks[key] = block
 	}
 	if err := scanner.Err(); err != nil {
@@ -351,15 +370,6 @@ func owningSource(file string, specs []packageSpec) (owner, identity string, ok 
 		}
 	}
 	return "", "", false, nil
-}
-
-func blockOwner(identity string, specs []packageSpec) (string, bool) {
-	for _, spec := range specs {
-		if strings.HasPrefix(identity, spec.name+"/") {
-			return spec.name, true
-		}
-	}
-	return "", false
 }
 
 func sourceBelongsToPackage(file string, spec packageSpec) bool {

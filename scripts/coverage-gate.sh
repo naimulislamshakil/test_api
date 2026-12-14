@@ -3,14 +3,18 @@ set -euo pipefail
 
 profile=${1:?coverage profile is required}
 inventory=${2:?coverage inventory is required}
-shift 2
+metadata=${3:?coverage metadata is required}
+tags=${4-}
+coverpkg=${5-}
+shift 5
 if (($# == 0)); then
   echo "at least one package specification is required" >&2
   exit 2
 fi
 
-args=(run ./internal/coveragegate -profile "$profile" -inventory "$inventory" -threshold 85)
+packages=()
 for spec in "$@"; do
-  args+=( -package "$spec" )
+	packages+=( -package "$spec" )
 done
-go -C backend "${args[@]}"
+go -C backend run ./internal/coveragegate -write-metadata "$metadata" -inventory "$inventory" -tags "$tags" -coverpkg "$coverpkg" "${packages[@]}"
+go -C backend run ./internal/coveragegate -profile "$profile" -inventory "$inventory" -metadata "$metadata" -tags "$tags" -coverpkg "$coverpkg" -threshold 85 "${packages[@]}"

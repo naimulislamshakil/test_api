@@ -184,6 +184,22 @@ func TestMeasureRequiresCompleteIndependentInventory(t *testing.T) {
 	}
 }
 
+func TestNestedPackageOwnershipIsSpecificationOrderIndependent(t *testing.T) {
+	parent := packageSpec{name: "example.invalid/backend/internal/cloud", dir: "internal/cloud"}
+	nested := packageSpec{name: testPackage, dir: "internal/cloud/database"}
+	body := "example.invalid/backend/internal/cloud/database/config.go:1.1,1.2 2 1\nexample.invalid/backend/internal/cloud/server.go:1.1,1.2 3 1\n"
+	profile := writeProfile(t, "set", body)
+	for _, specs := range [][]packageSpec{{parent, nested}, {nested, parent}} {
+		got, err := measure(profile, profile, specs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got[nested.name].statements != 2 || got[parent.name].statements != 3 {
+			t.Fatalf("ownership depends on order: %+v", got)
+		}
+	}
+}
+
 func TestEquivalentSourceAliasesDeduplicate(t *testing.T) {
 	inventory := writeProfile(t, "set", testPackage+"/config.go:1.1,1.2 4 0\n")
 	candidate := writeProfile(t, "set", testPackage+"/config.go:1.1,1.2 4 0\ninternal/cloud/database/config.go:1.1,1.2 4 1\n")

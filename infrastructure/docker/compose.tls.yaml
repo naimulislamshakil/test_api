@@ -1,0 +1,16 @@
+services:
+  postgres:
+    volumes:
+      - ${POSTGRES_TLS_DIR:?POSTGRES_TLS_DIR is required}:/tls:ro
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_min_protocol_version=TLSv1.2
+      - -c
+      - ssl_cert_file=/tls/server.crt
+      - -c
+      - ssl_key_file=/tls/server.key
+      - -c
+      - ssl_ca_file=/tls/ca.crt
