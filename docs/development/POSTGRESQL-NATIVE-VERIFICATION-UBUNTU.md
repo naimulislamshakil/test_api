@@ -23,9 +23,9 @@ bash scripts/verify-postgres-native.sh --preflight
 bash scripts/verify-postgres-native.sh --run
 ```
 
-Verify the printed `git rev-parse HEAD` against the approved revision before treating evidence as applicable. `--preflight` requires Ubuntu 24.04, Go 1.27.5, Docker daemon connectivity, Compose V2, GCC, OpenSSL, and the repository files. `--run` creates a unique temporary TLS fixture, Compose project, PostgreSQL volume, loopback port, and coverage directory. It runs the tagged native cloud-database integration package and removes only resources owned by that execution.
+Verify the printed `git rev-parse HEAD` against the approved revision before treating evidence as applicable. `--preflight` requires Ubuntu 24.04, Go 1.27.5, Docker daemon connectivity, Compose V2, GCC, OpenSSL, and the repository files. `--run` derives the actual module path with `go list -m`, creates a unique temporary TLS fixture, Compose project, PostgreSQL volume, dynamically allocated loopback port, and fresh coverage/inventory/metadata files. It runs the tagged native cloud-database integration package and the mandatory 85% package gate.
 
-Evidence is written to a temporary directory during execution and is removed by the cleanup trap. Preserve only sanitized reports; never retain the generated private key or credentials.
+Sanitized evidence is retained in the printed temporary evidence directory, including coverage profiles, metadata, and `verification-summary.txt`. Private keys and connection-bearing temporary secrets are stored in a separate temporary directory and removed by the cleanup trap. Do not retain that secrets directory.
 
 ## Troubleshooting
 

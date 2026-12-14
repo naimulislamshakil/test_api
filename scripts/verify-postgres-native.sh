@@ -42,31 +42,56 @@ preflight() {
 
 run_native() {
   preflight
-  local artifact project tls_dir volume port status=0
-  artifact=$(mktemp -d "${TMPDIR:-/tmp}/phase13-r2.XXXXXX")
+  local evidence project secret_dir volume port mapped_port status=0 module_path coverpkg inventory profile metadata gate_status test_status
+  evidence=$(mktemp -d "${TMPDIR:-/tmp}/phase13-r2-evidence.XXXXXX")
+  secret_dir=$(mktemp -d "${TMPDIR:-/tmp}/phase13-r2-secrets.XXXXXX")
   project="phase13r2_$(date +%s)_$$"
-  tls_dir="$artifact/tls"
+  local tls_dir="$secret_dir/tls"
   volume="${project}_postgres_data"
-  port="${POSTGRES_PORT:-55432}"
   cleanup() {
+    local exit_status=$?
     local cleanup_status=0
     docker compose -p "$project" -f "$repo_root/infrastructure/docker/compose.yaml" -f "$repo_root/infrastructure/docker/compose.tls.yaml" down -v --remove-orphans || cleanup_status=$?
-    rm -rf -- "$artifact"
-    if (( cleanup_status != 0 && status == 0 )); then status=$cleanup_status; fi
-    return "$status"
+    rm -rf -- "$secret_dir"
+    if (( cleanup_status != 0 && exit_status == 0 )); then exit_status=$cleanup_status; fi
+    return "$exit_status"
   }
   trap cleanup EXIT INT TERM
   mkdir -p "$tls_dir"
   bash "$repo_root/scripts/postgres-tls-fixture.sh" "$tls_dir"
+  module_path=$(go -C "$repo_root/backend" list -m -f '{{.Path}}')
+  coverpkg="$module_path/database/postgres,$module_path/internal/cloud/database"
+  docker compose -p "$project" -f "$repo_root/infrastructure/docker/compose.yaml" -f "$repo_root/infrastructure/docker/compose.tls.yaml" up -d --wait
+  mapped_port=$(docker compose -p "$project" -f "$repo_root/infrastructure/docker/compose.yaml" -f "$repo_root/infrastructure/docker/compose.tls.yaml" port postgres 5432)
+  port="${mapped_port##*:}"
   export POSTGRES_TLS_DIR="$tls_dir" POSTGRES_DATA_VOLUME="$volume" POSTGRES_PORT="$port"
   export TEST_DATABASE_URL="postgres://api_runtime:change-me-runtime-local-only@127.0.0.1:${port}/api_dev?sslmode=disable&options=-csearch_path%3Dapp"
   export TEST_MIGRATION_DATABASE_URL="postgres://api_migrator:change-me-migration-local-only@127.0.0.1:${port}/api_dev?sslmode=disable&options=-csearch_path%3Dapp"
   export TEST_DATABASE_TLS_URL="postgres://api_runtime:change-me-runtime-local-only@127.0.0.1:${port}/api_dev?sslmode=verify-full&sslrootcert=${tls_dir}/ca.crt&options=-csearch_path%3Dapp"
   export TEST_DATABASE_TLS_UNTRUSTED_URL="postgres://api_runtime:change-me-runtime-local-only@127.0.0.1:${port}/api_dev?sslmode=verify-full&sslrootcert=${tls_dir}/wrong-ca.crt&options=-csearch_path%3Dapp"
   export TEST_DATABASE_TLS_BAD_HOST_URL="postgres://api_runtime:change-me-runtime-local-only@localhost:${port}/api_dev?sslmode=verify-full&sslrootcert=${tls_dir}/ca.crt&hostaddr=127.0.0.1&options=-csearch_path%3Dapp"
-  docker compose -p "$project" -f "$repo_root/infrastructure/docker/compose.yaml" -f "$repo_root/infrastructure/docker/compose.tls.yaml" up -d --wait
-  (cd "$repo_root" && GOTOOLCHAIN=local CGO_ENABLED=1 go -C backend test -tags integration -count=1 -covermode=atomic -coverpkg=example.invalid/test_api/backend/database/postgres,example.invalid/test_api/backend/internal/cloud/database -coverprofile="$artifact/postgres-integration.out" ./internal/cloud/database)
-  echo "native verification passed; evidence: $artifact"
+  inventory="$evidence/postgres-inventory.out"
+  profile="$evidence/postgres-coverage.out"
+  metadata="$evidence/postgres-coverage.json"
+  test_status=0
+  go -C "$repo_root/backend" test -run '^$' -tags integration -covermode=atomic -coverpkg="$coverpkg" -coverprofile="$inventory" ./internal/cloud/database || test_status=$?
+  if (( test_status == 0 )); then
+    go -C "$repo_root/backend" test -tags integration -count=1 -covermode=atomic -coverpkg="$coverpkg" -coverprofile="$profile" ./internal/cloud/database || test_status=$?
+  fi
+  gate_status=0
+  if (( test_status == 0 )); then
+    bash "$repo_root/scripts/coverage-gate.sh" "$profile" "$inventory" "$metadata" integration "$coverpkg" \
+      "$module_path/database/postgres=database/postgres" "$module_path/internal/cloud/database=internal/cloud/database" || gate_status=$?
+  fi
+  status=$(( test_status != 0 ? test_status : gate_status ))
+  {
+    printf 'repository_sha=%s\n' "$(git -C "$repo_root" rev-parse HEAD)"
+    printf 'module=%s\ncoverpkg=%s\nport=%s\n' "$module_path" "$coverpkg" "$port"
+    printf 'test_status=%s\ncoverage_gate_status=%s\n' "$test_status" "$gate_status"
+    printf 'native_execution_status=%s\n' "$([ "$status" -eq 0 ] && echo passed || echo failed)"
+  } > "$evidence/verification-summary.txt"
+  echo "native verification evidence: $evidence"
+  return "$status"
 }
 
 case "$mode" in

@@ -13,6 +13,7 @@ This report records the R2 implementation on `feature/phase-1.3-database-foundat
 - TLS integration tests require a reachable positive control and a typed certificate-verification rejection; an unexpected success is cleaned up before failure.
 - The TLS fixture uses the pinned PostgreSQL image to resolve the actual `postgres` UID/GID when Docker is available, protects the private key, removes the CA private key, and avoids a hard-coded UID.
 - `scripts/verify-postgres-native.sh` provides `--help`, `--preflight`, and `--run` with isolated Compose resources and bounded cleanup.
+- The native runner derives the module path from `go list -m`, uses a Compose-assigned loopback port, generates fresh integration coverage inventory/profile/metadata, retains sanitized evidence separately, removes temporary secrets, and preserves the first test or coverage-gate exit code.
 
 ## Verification status
 
