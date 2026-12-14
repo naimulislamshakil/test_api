@@ -1,0 +1,27 @@
+# AGENTS.md
+
+## Phase control
+
+- Read the relevant approved documentation before implementing changes.
+- Implement only the explicitly authorized phase; stop for user approval before the next phase.
+- Never silently modify approved requirements or introduce unapproved functionality.
+- Preserve existing user changes and report blockers or unresolved vulnerabilities.
+
+## Architecture and security
+
+- Preserve the modular-monolith boundaries and the single Go module under `backend/`.
+- Use REST for APIs and SSE for live execution updates.
+- Security is a mandatory acceptance gate. Verify authorization and tenant isolation where applicable.
+- Never commit credentials, tokens, raw API responses, or sensitive test data.
+- Never weaken tests to make CI pass, and never fabricate tests, coverage, or security findings.
+
+## Engineering
+
+- Write automated tests for implemented functionality.
+- Update implementation status after each phase.
+- Never claim a feature is implemented when it is only documented or scaffolded.
+- Never push, deploy, or publish without authorization.
+
+## Current phase
+
+Phase 1.1 establishes repository structure, documentation, build information, and development checks only. HTTP servers, databases, authentication, UI, testing engines, tool installation, AI, synchronization, and deployment are out of scope.

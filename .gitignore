@@ -1,0 +1,29 @@
+# Build output
+out/
+bin/
+dist/
+
+# Go and local state
+*.exe
+*.test
+*.out
+coverage.out
+coverage.html
+.env
+.env.*
+!.env.example
+*.db
+*.db-shm
+*.db-wal
+
+# OS/editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Secrets and local vault material
+*.pem
+*.key
+*.token
+vault/

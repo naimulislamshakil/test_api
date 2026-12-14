@@ -1,0 +1,16 @@
+# System Architecture
+
+The approved system is a modular monolith split into local execution and cloud control-plane executables, sharing contracts and engine libraries without circular dependencies. Electron mediates privileged local access to a loopback-only Go service; the frontend is untrusted renderer code. Cloud services use Gin and PostgreSQL; local services use Gin, SQLite/SQLCipher, and a persistent queue.
+
+```mermaid
+flowchart LR
+ UI[Electron + Next.js] --> L[Local Go backend]
+ L --> Q[SQLite queue]
+ L --> E[Shared testing engine]
+ L --> V[Encrypted vault]
+ UI --> C[Cloud Go backend]
+ C --> P[(PostgreSQL)]
+ E --> T[Go / k6 / ZAP workers]
+```
+
+Only approved modules may be added in later phases. No Redis, GraphQL, Kubernetes, microservices, or Wails.
