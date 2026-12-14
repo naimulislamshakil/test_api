@@ -41,30 +41,46 @@ preflight() {
 }
 
 run_native() {
-  preflight
   local evidence project secret_dir volume port mapped_port status=0 module_path coverpkg inventory profile metadata gate_status test_status
   evidence=$(mktemp -d "${TMPDIR:-/tmp}/phase13-r2-evidence.XXXXXX")
   secret_dir=$(mktemp -d "${TMPDIR:-/tmp}/phase13-r2-secrets.XXXXXX")
   project="phase13r2_$(date +%s)_$$"
   local tls_dir="$secret_dir/tls"
-  volume="${project}_postgres_data"
+  # The Compose file declares this key and the project name namespaces the
+  # resulting Docker volume, keeping each run isolated without inventing an
+  # undeclared service volume key.
+  volume="api_testing_platform_postgres_data"
+  port="${POSTGRES_PORT:-0}"
+  export POSTGRES_TLS_DIR="$tls_dir" POSTGRES_DATA_VOLUME="$volume" POSTGRES_PORT="$port" COMPOSE_PROJECT_NAME="$project"
+  mkdir -p "$tls_dir"
   cleanup() {
     local exit_status=$?
     local cleanup_status=0
     docker compose -p "$project" -f "$repo_root/infrastructure/docker/compose.yaml" -f "$repo_root/infrastructure/docker/compose.tls.yaml" down -v --remove-orphans || cleanup_status=$?
+    if [[ ! -f "$evidence/verification-summary.txt" ]]; then
+      {
+        printf 'repository_sha=%s\n' "$(git -C "$repo_root" rev-parse HEAD)"
+        printf 'project=%s\nport=%s\n' "$project" "$port"
+        printf 'native_execution_status=%s\n' "$([ "$exit_status" -eq 0 ] && echo passed || echo failed)"
+        printf 'cleanup_status=%s\n' "$cleanup_status"
+      } > "$evidence/verification-summary.txt"
+    fi
     rm -rf -- "$secret_dir"
     if (( cleanup_status != 0 && exit_status == 0 )); then exit_status=$cleanup_status; fi
     return "$exit_status"
   }
-  trap cleanup EXIT INT TERM
-  mkdir -p "$tls_dir"
+  trap cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  preflight
   bash "$repo_root/scripts/postgres-tls-fixture.sh" "$tls_dir"
   module_path=$(go -C "$repo_root/backend" list -m -f '{{.Path}}')
   coverpkg="$module_path/database/postgres,$module_path/internal/cloud/database"
+  docker compose -p "$project" -f "$repo_root/infrastructure/docker/compose.yaml" -f "$repo_root/infrastructure/docker/compose.tls.yaml" config --quiet
   docker compose -p "$project" -f "$repo_root/infrastructure/docker/compose.yaml" -f "$repo_root/infrastructure/docker/compose.tls.yaml" up -d --wait
   mapped_port=$(docker compose -p "$project" -f "$repo_root/infrastructure/docker/compose.yaml" -f "$repo_root/infrastructure/docker/compose.tls.yaml" port postgres 5432)
   port="${mapped_port##*:}"
-  export POSTGRES_TLS_DIR="$tls_dir" POSTGRES_DATA_VOLUME="$volume" POSTGRES_PORT="$port"
+  export POSTGRES_PORT="$port"
   export TEST_DATABASE_URL="postgres://api_runtime:change-me-runtime-local-only@127.0.0.1:${port}/api_dev?sslmode=disable&options=-csearch_path%3Dapp"
   export TEST_MIGRATION_DATABASE_URL="postgres://api_migrator:change-me-migration-local-only@127.0.0.1:${port}/api_dev?sslmode=disable&options=-csearch_path%3Dapp"
   export TEST_DATABASE_TLS_URL="postgres://api_runtime:change-me-runtime-local-only@127.0.0.1:${port}/api_dev?sslmode=verify-full&sslrootcert=${tls_dir}/ca.crt&options=-csearch_path%3Dapp"
