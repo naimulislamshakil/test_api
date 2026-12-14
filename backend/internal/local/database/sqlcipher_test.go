@@ -40,8 +40,29 @@ func TestSQLCipherDSNEscapesPathAndPinsSecurityOptions(t *testing.T) {
 }
 
 func TestSQLCipherEncryptsAndRejectsWrongKey(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "local.sqlite3")
-	cfg := Config{Enabled: true, Path: path, BusyTimeout: 5000}
+	root := filepath.Join(t.TempDir(), "app-database")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(root); err != nil || info.Mode().Perm() != 0700 {
+		t.Fatalf("secure SQLCipher test root is not 0700: %v", err)
+	}
+	path := filepath.Join(root, "local.sqlite3")
+	cfg := Config{Enabled: true, Root: root, Path: path, BusyTimeout: 5000}
+	sqlite3Path, err := exec.LookPath("sqlite3")
+	if err != nil {
+		t.Fatal("sqlite3 prerequisite is unavailable")
+	}
+	controlPath := filepath.Join(root, "plaintext-control.sqlite3")
+	if output, err := exec.Command(sqlite3Path, controlPath, "CREATE TABLE control (value TEXT);").CombinedOutput(); err != nil {
+		t.Fatalf("sqlite3 control database failed: %v: %s", err, output)
+	}
+	if output, err := exec.Command(sqlite3Path, controlPath, ".schema").CombinedOutput(); err != nil || !bytes.Contains(output, []byte("control")) {
+		t.Fatalf("sqlite3 control database was not readable: %v: %s", err, output)
+	}
 	keyBytes := make([]byte, 32)
 	if _, err := rand.Read(keyBytes); err != nil {
 		t.Fatal(err)
@@ -87,7 +108,7 @@ func TestSQLCipherEncryptsAndRejectsWrongKey(t *testing.T) {
 			t.Fatalf("synthetic marker was present in plaintext sidecar %s", sidecar)
 		}
 	}
-	ordinary := exec.Command("sqlite3", path, ".schema")
+	ordinary := exec.Command(sqlite3Path, path, ".schema")
 	if output, err := ordinary.CombinedOutput(); err == nil || bytes.Contains(output, []byte("foundation_probe")) {
 		t.Fatalf("ordinary SQLite unexpectedly read encrypted database: %s", output)
 	}

@@ -7,8 +7,26 @@ import (
 	"testing"
 )
 
+func secureTestDatabaseRoot(t *testing.T) string {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), "app-database")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(root, 0700); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(root)
+		if err != nil || info.Mode().Perm() != 0700 {
+			t.Fatalf("secure test root permissions are not 0700: %v", err)
+		}
+	}
+	return root
+}
+
 func TestPrepareDatabasePathCreatesPrivateParent(t *testing.T) {
-	root := t.TempDir()
+	root := secureTestDatabaseRoot(t)
 	path, err := PrepareDatabasePathWithin(root, filepath.Join(root, "nested", "local.sqlite3"))
 	if err != nil {
 		t.Fatal(err)
@@ -25,15 +43,44 @@ func TestPrepareDatabasePathCreatesPrivateParent(t *testing.T) {
 	}
 }
 
+func TestPrepareDatabasePathRejectsInsecureRootPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix mode permissions are not Windows ACL verification")
+	}
+	for _, mode := range []os.FileMode{0755, 0777} {
+		root := secureTestDatabaseRoot(t)
+		if err := os.Chmod(root, mode); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := PrepareDatabasePathWithin(root, filepath.Join(root, "db.sqlite3")); err == nil {
+			t.Fatalf("expected root mode %o to be rejected", mode)
+		}
+	}
+}
+
+func TestPrepareDatabasePathRejectsInsecureExistingNestedDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix mode permissions are not Windows ACL verification")
+	}
+	root := secureTestDatabaseRoot(t)
+	nested := filepath.Join(root, "nested")
+	if err := os.Mkdir(nested, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PrepareDatabasePathWithin(root, filepath.Join(nested, "db.sqlite3")); err == nil {
+		t.Fatal("expected insecure nested directory to be rejected")
+	}
+}
+
 func TestPrepareDatabasePathRejectsTraversal(t *testing.T) {
-	root := t.TempDir()
+	root := secureTestDatabaseRoot(t)
 	if _, err := PrepareDatabasePathWithin(root, filepath.Join(root, "..", "outside.sqlite3")); err == nil {
 		t.Fatal("expected path outside application root to be rejected")
 	}
 }
 
 func TestPrepareDatabasePathRejectsParentSymlink(t *testing.T) {
-	root := t.TempDir()
+	root := secureTestDatabaseRoot(t)
 	target := filepath.Join(t.TempDir(), "target")
 	if err := os.Mkdir(target, 0700); err != nil {
 		t.Fatal(err)
@@ -48,7 +95,7 @@ func TestPrepareDatabasePathRejectsParentSymlink(t *testing.T) {
 }
 
 func TestValidateDatabaseSidecarsRejectsUnsafeEntries(t *testing.T) {
-	root := t.TempDir()
+	root := secureTestDatabaseRoot(t)
 	path := filepath.Join(root, "local.sqlite3")
 	if err := os.WriteFile(path+"-wal", []byte("sidecar"), 0600); err != nil {
 		t.Fatal(err)

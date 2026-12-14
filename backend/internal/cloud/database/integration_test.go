@@ -10,6 +10,7 @@ import (
 
 	postgresdb "example.invalid/api-testing-platform/backend/database/postgres"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestPostgresIntegration(t *testing.T) {
@@ -68,6 +69,40 @@ func TestPostgresIntegration(t *testing.T) {
 	if err := runtimePool.QueryRow(ctx, "SELECT has_schema_privilege(current_user, 'app', 'CREATE')").Scan(&canCreate); err != nil || canCreate {
 		t.Fatal("runtime role can create objects in app schema")
 	}
+	var canSelect, canInsert, canUpdate, canDelete, canTruncate, canReferences, canTrigger bool
+	if err := runtimePool.QueryRow(ctx, `SELECT
+		has_table_privilege(current_user, 'schema_migrations', 'SELECT'),
+		has_table_privilege(current_user, 'schema_migrations', 'INSERT'),
+		has_table_privilege(current_user, 'schema_migrations', 'UPDATE'),
+		has_table_privilege(current_user, 'schema_migrations', 'DELETE'),
+		has_table_privilege(current_user, 'schema_migrations', 'TRUNCATE'),
+		has_table_privilege(current_user, 'schema_migrations', 'REFERENCES'),
+		has_table_privilege(current_user, 'schema_migrations', 'TRIGGER')`).Scan(&canSelect, &canInsert, &canUpdate, &canDelete, &canTruncate, &canReferences, &canTrigger); err != nil {
+		t.Fatal("runtime table privileges could not be inspected")
+	}
+	if !canSelect || canInsert || canUpdate || canDelete || canTruncate || canReferences || canTrigger {
+		t.Fatalf("unexpected runtime table privileges: select=%v insert=%v update=%v delete=%v truncate=%v references=%v trigger=%v", canSelect, canInsert, canUpdate, canDelete, canTruncate, canReferences, canTrigger)
+	}
+	var grantInsert, grantUpdate bool
+	if err := runtimePool.QueryRow(ctx, `SELECT
+		has_table_privilege(current_user, 'schema_migrations', 'INSERT WITH GRANT OPTION'),
+		has_table_privilege(current_user, 'schema_migrations', 'UPDATE WITH GRANT OPTION')`).Scan(&grantInsert, &grantUpdate); err != nil {
+		t.Fatal("runtime grant options could not be inspected")
+	}
+	if grantInsert || grantUpdate {
+		t.Fatal("runtime identity has unauthorized grant options")
+	}
+	var owner string
+	if err := runtimePool.QueryRow(ctx, `SELECT pg_get_userbyid(c.relowner) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relname = 'schema_migrations'`).Scan(&owner); err != nil || owner == "api_runtime" {
+		t.Fatalf("runtime identity owns migration metadata: owner=%q err=%v", owner, err)
+	}
+	var memberMigrator, memberAdmin bool
+	if err := runtimePool.QueryRow(ctx, `SELECT pg_has_role(current_user, 'api_migrator', 'MEMBER'), pg_has_role(current_user, 'api_admin', 'MEMBER')`).Scan(&memberMigrator, &memberAdmin); err != nil {
+		t.Fatal("runtime role membership could not be inspected")
+	}
+	if memberMigrator || memberAdmin {
+		t.Fatal("runtime identity has an elevated role membership")
+	}
 	for _, statement := range []string{
 		"INSERT INTO schema_migrations(version, dirty) VALUES (999, false)",
 		"UPDATE schema_migrations SET dirty = true",
@@ -76,10 +111,12 @@ func TestPostgresIntegration(t *testing.T) {
 		"ALTER TABLE schema_migrations ADD COLUMN forbidden text",
 		"DROP TABLE schema_migrations",
 		"CREATE ROLE forbidden LOGIN",
-		"GRANT ALL ON schema_migrations TO current_user",
+		"GRANT INSERT ON schema_migrations TO api_runtime",
 	} {
 		if _, err := runtimePool.Exec(ctx, statement); err == nil {
 			t.Fatalf("runtime identity unexpectedly executed %q", statement)
+		} else if pgErr, ok := err.(*pgconn.PgError); !ok || pgErr.Code != "42501" {
+			t.Fatalf("runtime identity denial for %q had unexpected error: %T %v", statement, err, err)
 		}
 	}
 	if err := postgresdb.RunMigrations(ctx, migrationPool, false); err != nil {

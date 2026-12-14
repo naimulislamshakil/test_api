@@ -10,6 +10,8 @@ jobs:
   foundation:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      GOTOOLCHAIN: local
     steps:
       # Pin updates must be reviewed against the action's signed release commit.
       - name: Checkout
@@ -19,9 +21,11 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
-          go-version: '1.27.x'
+          go-version: '1.27.5'
           cache-dependency-path: backend/go.sum
           cache: true
+      - name: Verify Go toolchain
+        run: test "$(go version)" = "go version go1.27.5 linux/amd64" && test "$(go env GOVERSION)" = "go1.27.5"
       - name: Formatting
         run: test -z "$(gofmt -l backend)"
       - name: Vet
@@ -29,34 +33,47 @@ jobs:
       - name: Unit tests
         run: go -C backend test ./...
       - name: Shuffle tests
+        if: always()
         run: go -C backend test -shuffle=on -count=1 ./...
       - name: Race tests
+        if: always()
         run: go -C backend test -race ./...
       - name: Coverage
+        if: always()
         run: go -C backend test -coverprofile=coverage.out ./...
       - name: Database package coverage report
+        if: always()
         run: go -C backend test -coverprofile=database-coverage.out ./database/postgres ./internal/cloud/database ./internal/local/database ./internal/shared/database && go -C backend tool cover -func=database-coverage.out
       - name: Module verification
+        if: always()
         run: go -C backend mod verify
       - name: sqlc consistency
+        if: always()
         run: go -C backend run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 generate && git diff --exit-code -- backend/internal/cloud/database/generated backend/internal/local/database/generated
       - name: Architecture boundaries
+        if: always()
         shell: bash
         run: |
           ! grep -R -n --include='*.go' 'internal/local' backend/internal/cloud backend/database/postgres
           ! grep -R -n --include='*.go' 'internal/cloud' backend/internal/local backend/database/sqlite
-      - name: Untagged local build is fail-closed
+      - name: Untagged local build
+        if: always()
         run: go -C backend build ./cmd/local
       - name: Build local
+        if: always()
         run: go -C backend build ./cmd/local
       - name: Build cloud
+        if: always()
         run: go -C backend build ./cmd/cloud
       - name: Build CLI
+        if: always()
         run: go -C backend build ./cmd/cli
 
   postgres-integration:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      GOTOOLCHAIN: local
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -65,9 +82,11 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
-          go-version: '1.27.x'
+          go-version: '1.27.5'
           cache-dependency-path: backend/go.sum
           cache: true
+      - name: Verify Go toolchain
+        run: test "$(go version)" = "go version go1.27.5 linux/amd64" && test "$(go env GOVERSION)" = "go1.27.5"
       - name: Start isolated PostgreSQL
         run: docker compose -f infrastructure/docker/compose.yaml up -d --wait postgres
       - name: Run PostgreSQL integration and privilege tests
@@ -82,6 +101,8 @@ jobs:
   sqlcipher-integration:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      GOTOOLCHAIN: local
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -92,18 +113,22 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
-          go-version: '1.27.x'
+          go-version: '1.27.5'
           cache-dependency-path: backend/go.sum
           cache: true
+      - name: Verify Go toolchain
+        run: test "$(go version)" = "go version go1.27.5 linux/amd64" && test "$(go env GOVERSION)" = "go1.27.5"
       - name: SQLCipher encrypted integration tests
         env:
           CGO_ENABLED: '1'
         run: go -C backend test -tags sqlcipher -count=1 ./internal/local/database
       - name: SQLCipher tagged race tests
+        if: always()
         env:
           CGO_ENABLED: '1'
         run: go -C backend test -race -tags sqlcipher ./...
       - name: SQLCipher tagged coverage
+        if: always()
         env:
           CGO_ENABLED: '1'
         run: go -C backend test -tags sqlcipher -coverprofile=sqlcipher-coverage.out ./internal/local/database && go -C backend tool cover -func=sqlcipher-coverage.out
@@ -116,6 +141,8 @@ jobs:
   security-tooling:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      GOTOOLCHAIN: local
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -124,9 +151,11 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
-          go-version: '1.27.x'
+          go-version: '1.27.5'
           cache-dependency-path: backend/go.sum
           cache: true
+      - name: Verify Go toolchain
+        run: test "$(go version)" = "go version go1.27.5 linux/amd64" && test "$(go env GOVERSION)" = "go1.27.5"
       - name: Set up native scanner prerequisites
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y gcc libssl-dev pkg-config
       - name: Dependency integrity
@@ -134,6 +163,7 @@ jobs:
       - name: Vulnerability scan
         run: cd backend && go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
       - name: Tagged vulnerability scan
+        if: always()
         run: cd backend && CGO_ENABLED=1 go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -tags sqlcipher ./...
       - name: Secret scan
         if: always()
@@ -150,4 +180,16 @@ jobs:
         run: docker compose -f infrastructure/docker/compose.yaml config --quiet
       - name: Makefile validation
         if: always()
-        run: make fmt-check vet test coverage build
+        run: make fmt-check
+      - name: Makefile vet
+        if: always()
+        run: make vet
+      - name: Makefile test
+        if: always()
+        run: make test
+      - name: Makefile coverage
+        if: always()
+        run: make coverage
+      - name: Makefile build
+        if: always()
+        run: make build
